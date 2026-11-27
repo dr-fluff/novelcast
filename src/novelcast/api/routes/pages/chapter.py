@@ -215,11 +215,14 @@ async def save_chapter_progress(
     # they've read before. No forward-only guard here on purpose.
     progress.set_progress(current_user["id"], story_id, chapter_id, page)
 
+    # Opening/reaching a chapter marks all preceding chapters as read.
+    # Re-opening an earlier chapter cannot move the furthest pointer backward.
+    progress.advance_furthest_chapter(current_user["id"], story_id, chapter_id, page)
+
     if page >= total_pages - 1:
         # Furthest-chapter tracking for read/unread marking — this one
         # stays forward-only (enforced inside the repository's upsert),
         # so re-reading an earlier chapter never regresses it.
-        progress.advance_furthest_chapter(current_user["id"], story_id, chapter_id, page)
         progress.set_chapter_read(current_user["id"], story_id, chapter_id, True)
 
     return {"ok": True}

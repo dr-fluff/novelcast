@@ -218,9 +218,10 @@ __marimo__/
 data/novelcast.db
 data/novelcast.db
 data/
+db/novelcast.db
 .env
 .env.bk
-db/
+
 
 anubis_profile/
 anubis_profile2/

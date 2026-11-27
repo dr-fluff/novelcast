@@ -131,6 +131,47 @@ class ProgressRepository(BaseRepository):
                 reading.furthest_chapter_id = chapter_id
                 reading.updated_at = datetime.now(UTC)
 
+            explicit_unread_ids = set(db.scalars(
+                select(ChapterProgress.chapter_id)
+                .where(
+                    ChapterProgress.user_id == user_id,
+                    ChapterProgress.is_read_explicit.is_(True),
+                    ChapterProgress.is_read.is_(False),
+                )
+            ).all())
+
+            preceding = db.scalars(
+                select(Chapter)
+                .where(
+                    Chapter.story_id == story_id,
+                    Chapter.is_downloaded.is_(True),
+                )
+            ).all()
+            for preceding_chapter in preceding:
+                preceding_number = chapter_order_number({
+                    "chapter_number": preceding_chapter.chapter_number,
+                    "title": preceding_chapter.title,
+                })
+                if preceding_number > chapter_number or preceding_chapter.id in explicit_unread_ids:
+                    continue
+
+                stmt = (
+                    insert(ChapterProgress)
+                    .values(
+                        user_id=user_id,
+                        chapter_id=preceding_chapter.id,
+                        page=0,
+                        anchor=0,
+                        is_read=True,
+                        is_read_explicit=False,
+                    )
+                    .on_conflict_do_update(
+                        index_elements=["user_id", "chapter_id"],
+                        set_={"is_read": True, "is_read_explicit": False, "updated_at": datetime.now(UTC)},
+                    )
+                )
+                db.execute(stmt)
+
     def get_chapter_page(self, user_id: int, chapter_id: int) -> dict | None:
         with self.session_no_commit() as db:
             row = db.scalars(
@@ -270,6 +311,49 @@ class ProgressRepository(BaseRepository):
                             "title": chapter.title,
                         }) > furthest_number:
                             reading.furthest_chapter_id = chapter_id
+
+                preceding = db.scalars(
+                    select(Chapter)
+                    .where(
+                        Chapter.story_id == story_id,
+                        Chapter.is_downloaded.is_(True),
+                    )
+                ).all()
+                explicit_unread_ids = set(db.scalars(
+                    select(ChapterProgress.chapter_id)
+                    .where(
+                        ChapterProgress.user_id == user_id,
+                        ChapterProgress.is_read_explicit.is_(True),
+                        ChapterProgress.is_read.is_(False),
+                    )
+                ).all())
+                target_number = chapter_order_number({
+                    "chapter_number": chapter.chapter_number,
+                    "title": chapter.title,
+                })
+                for preceding_chapter in preceding:
+                    preceding_number = chapter_order_number({
+                        "chapter_number": preceding_chapter.chapter_number,
+                        "title": preceding_chapter.title,
+                    })
+                    if preceding_number > target_number or preceding_chapter.id in explicit_unread_ids:
+                        continue
+                    stmt = (
+                        insert(ChapterProgress)
+                        .values(
+                            user_id=user_id,
+                            chapter_id=preceding_chapter.id,
+                            page=0,
+                            anchor=0,
+                            is_read=True,
+                            is_read_explicit=False,
+                        )
+                        .on_conflict_do_update(
+                            index_elements=["user_id", "chapter_id"],
+                            set_={"is_read": True, "is_read_explicit": False, "updated_at": datetime.now(UTC)},
+                        )
+                    )
+                    db.execute(stmt)
             else:
                 from novelcast.utils.chapter_order import chapter_order_number
 

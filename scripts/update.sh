@@ -23,13 +23,28 @@ BACKUP_DIR=""
 BACKUP_DB=""
 BACKUP_CREATED=0
 
-# Resolve uv.
+# Resolve uv. sudo may reset PATH, so check common locations too.
 if [ -z "$UV_BIN" ] || [ ! -x "$UV_BIN" ]; then
     UV_BIN="$(command -v uv || true)"
 fi
 
-[ -n "$UV_BIN" ] && [ -x "$UV_BIN" ] || {
-    echo "ERROR: uv is not installed." >&2
+if [ -z "$UV_BIN" ] || [ ! -x "$UV_BIN" ]; then
+    for candidate in \
+        "$HOME/.local/bin/uv" \
+        "${SUDO_HOME:+$SUDO_HOME/.local/bin/uv}" \
+        /root/.local/bin/uv \
+        /usr/local/bin/uv \
+        /usr/bin/uv; do
+        [ -n "$candidate" ] && [ -x "$candidate" ] && {
+            UV_BIN="$candidate"
+            break
+        }
+    done
+fi
+
+VENV_PYTHON="$REPO_DIR/.venv/bin/python"
+[ -n "$UV_BIN" ] && [ -x "$UV_BIN" ] || [ -x "$VENV_PYTHON" ] || {
+    echo "ERROR: uv and $VENV_PYTHON are unavailable." >&2
     exit 1
 }
 
@@ -141,10 +156,11 @@ rollback() {
                     "$REPO_DIR/scripts/update.sh"
 
                 echo "==> Restoring original dependencies"
-                if "$UV_BIN" sync --frozen --no-dev; then
+                if [ -n "$UV_BIN" ] && [ -x "$UV_BIN" ] && \
+                   "$UV_BIN" sync --frozen --no-dev; then
                     echo "Original dependencies restored."
                 else
-                    echo "WARNING: Dependency rollback failed." >&2
+                    echo "WARNING: Dependency rollback skipped or failed." >&2
                 fi
             else
                 echo "WARNING: Git rollback failed." >&2
@@ -200,7 +216,13 @@ echo "==> Verified backup: $BACKUP_DB"
 # Install dependencies for the new code.
 echo "==> Installing locked production dependencies"
 
-if ! "$UV_BIN" sync --frozen --no-dev; then
+if [ -n "$UV_BIN" ] && [ -x "$UV_BIN" ]; then
+    UV_SYNC=true
+else
+    UV_SYNC=
+fi
+
+if [ "$UV_SYNC" = true ] && ! "$UV_BIN" sync --frozen --no-dev; then
     echo "ERROR: Dependency installation failed." >&2
     rollback
     exit 1
@@ -209,11 +231,27 @@ fi
 # Apply migrations to the real production database.
 echo "==> Applying database migrations"
 
-if ! (
-    cd "$REPO_DIR"
-    DATABASE_URL="sqlite:///$PRODUCTION_DB" \
-        "$UV_BIN" run --no-sync alembic upgrade head
-); then
+if [ -n "$UV_BIN" ] && [ -x "$UV_BIN" ]; then
+    MIGRATION_OK=false
+    if (
+        cd "$REPO_DIR"
+        DATABASE_URL="sqlite:///$PRODUCTION_DB" \
+            "$UV_BIN" run --no-sync alembic upgrade head
+    ); then
+        MIGRATION_OK=true
+    fi
+else
+    MIGRATION_OK=false
+    if (
+        cd "$REPO_DIR"
+        DATABASE_URL="sqlite:///$PRODUCTION_DB" \
+            "$VENV_PYTHON" -m alembic upgrade head
+    ); then
+        MIGRATION_OK=true
+    fi
+fi
+
+if [ "$MIGRATION_OK" != true ]; then
     echo "ERROR: Database migration failed." >&2
     rollback
     exit 1
