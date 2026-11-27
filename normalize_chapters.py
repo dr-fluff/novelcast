@@ -11,9 +11,9 @@ Every DB chapter row is matched to an EPUB position by title (EPUB parsed with t
   - title not in the EPUB                 -> legacy-only: left untouched and reported
 No network access. Dry run unless --apply.
 
-  cd /root/novelcast && .venv/bin/python /root/normalize_chapters.py [--story-id N ...]
+  cd /path/to/novelcast && .venv/bin/python normalize_chapters.py [--story-id N ...]
   systemctl stop novelcast
-  cd /root/novelcast && .venv/bin/python /root/normalize_chapters.py --apply [--story-id N ...]
+  cd /path/to/novelcast && .venv/bin/python normalize_chapters.py --apply [--story-id N ...]
 """
 import argparse
 import html
@@ -29,10 +29,24 @@ from pathlib import Path
 
 from novelcast.parser.epub_parser import EpubParser
 
-DB_PATH = "/root/novelcast/db/novelcast.db"
-HOST_ROOT = "/media/qnap-e-books/novelcast/data"
-STALE_ROOT = f"/media/qnap-e-books/novelcast/_stale/{datetime.now():%F}/normalized"
-DB_ROOTS = ("/app/data", "/root/novelcast/data")
+REPO_DIR = Path(__file__).resolve().parent
+_configured_db = os.environ.get("NOVELCAST_DB_PATH")
+if _configured_db:
+    DB_PATH = Path(_configured_db).resolve()
+elif (REPO_DIR / "db" / "novelcast.db").is_file():
+    DB_PATH = (REPO_DIR / "db" / "novelcast.db").resolve()
+else:
+    DB_PATH = (REPO_DIR / "data" / "novelcast.db").resolve()
+HOST_ROOT = Path(os.environ.get("NOVELCAST_DATA_ROOT", REPO_DIR / "data")).resolve()
+STALE_ROOT = Path(os.environ.get(
+    "NOVELCAST_STALE_ROOT",
+    REPO_DIR / "_stale" / datetime.now().strftime("%F") / "normalized",
+)).resolve()
+DB_ROOTS = tuple(
+    Path(root).resolve()
+    for root in os.environ.get("NOVELCAST_DB_ROOTS", str(REPO_DIR / "data")).split(os.pathsep)
+    if root
+)
 
 CLASS_RE = re.compile(rb' class="[^"]*"')
 TAG_RE = re.compile(r"<[^>]+>")
@@ -43,9 +57,16 @@ logging.getLogger("novelcast").setLevel(logging.ERROR)
 
 
 def host(p):
+    if not p:
+        return p
+
+    source = Path(p)
     for root in DB_ROOTS:
-        if p and p.startswith(root + "/"):
-            return HOST_ROOT + p[len(root):]
+        try:
+            relative = source.relative_to(root)
+            return str(HOST_ROOT / relative)
+        except ValueError:
+            continue
     return p
 
 
@@ -330,7 +351,25 @@ def main():
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--renumber", action="store_true",
                     help="also apply title-matched chapter-number moves (review dry run carefully)")
+    ap.add_argument("--db-path", type=Path,
+                    help="SQLite database path (default: NOVELCAST_DB_PATH or REPO_DIR/db/novelcast.db)")
+    ap.add_argument("--data-root", type=Path,
+                    help="directory containing story data (default: NOVELCAST_DATA_ROOT or REPO_DIR/data)")
+    ap.add_argument("--stale-root", type=Path,
+                    help="directory for archived duplicate files")
+    ap.add_argument("--db-root", type=Path, action="append",
+                    help="database path prefix to map into --data-root (repeatable)")
     args = ap.parse_args()
+
+    global DB_PATH, HOST_ROOT, STALE_ROOT, DB_ROOTS
+    if args.db_path:
+        DB_PATH = args.db_path.resolve()
+    if args.data_root:
+        HOST_ROOT = args.data_root.resolve()
+    if args.stale_root:
+        STALE_ROOT = args.stale_root.resolve()
+    if args.db_root:
+        DB_ROOTS = tuple(root.resolve() for root in args.db_root)
 
     if args.apply and app_running():
         sys.exit("NovelCast is running. Stop it first: systemctl stop novelcast")
@@ -389,7 +428,7 @@ def main():
                   "renumbering requires --renumber --apply.")
         return
 
-    bak_path = f"/root/novelcast/db/novelcast-before-normalize-{datetime.now():%F-%H%M%S-%f}.db"
+    bak_path = str(DB_PATH.parent / f"novelcast-before-normalize-{datetime.now():%F-%H%M%S-%f}.db")
     bak = sqlite3.connect(bak_path)
     conn.backup(bak)
     bak.close()

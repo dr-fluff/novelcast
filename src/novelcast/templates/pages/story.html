@@ -20,6 +20,7 @@
         data-file-sort="{{ story_preferences.file_sort | default('asc') }}"
         data-chapter-ids='{{ chapters | map(attribute="id") | list | tojson }}'
         data-is-root="{{ 'true' if current_user and current_user.is_root else 'false' }}"
+        data-is-story-read="{{ 'true' if read_chapters | length == chapters | length and chapters | length > 0 else 'false' }}"
     >
         {# ── Hero ─────────────────────────────────────────────────────────── #}
         <div class="story-hero">

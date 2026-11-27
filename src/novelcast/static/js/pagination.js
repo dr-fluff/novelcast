@@ -118,9 +118,29 @@ function createPaginator({ getItems, pagerEl, pageSize = PAGE_SIZE, renderPage =
     const storyId = list.dataset.storyId;
     let sortMode = document.querySelector('.story-page')?.dataset.chapterSort || 'asc';
 
+    function chapterOrderNumber(item) {
+        const match = String(item.title || '').match(/\bchapter\s*#?\s*(\d+)\b/i);
+        return match ? Number(match[1]) : (Number(item.chapter_number) || 0);
+    }
+
     function sortedItems() {
-        return [...chapterData].sort((a, b) => {
-            const difference = (Number(a.chapter_number) || 0) - (Number(b.chapter_number) || 0);
+        const uniqueByTitle = new Map();
+        [...chapterData]
+            .sort((a, b) => chapterOrderNumber(a) - chapterOrderNumber(b))
+            .forEach((item) => {
+                const title = String(item.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+                if (!title || !uniqueByTitle.has(title)) {
+                    if (title) uniqueByTitle.set(title, item);
+                }
+            });
+
+        const unique = [...chapterData].filter((item) => {
+            const title = String(item.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            return !title || uniqueByTitle.get(title) === item;
+        });
+
+        return unique.sort((a, b) => {
+            const difference = chapterOrderNumber(a) - chapterOrderNumber(b);
             return sortMode === 'desc' ? -difference : difference;
         });
     }
@@ -129,23 +149,31 @@ function createPaginator({ getItems, pagerEl, pageSize = PAGE_SIZE, renderPage =
         const chapterId = Number(item.id);
         const isRead = readChapters.has(chapterId);
         const isCurrent = lastChapterId === chapterId;
+        const displayNumber = chapterOrderNumber(item);
         const row = document.createElement('li');
         row.className = `chapter-item${isRead ? ' chapter-read' : ''}${isCurrent ? ' chapter-current' : ''}`;
         row.dataset.chapterId = String(chapterId);
         row.dataset.chapterNumber = String(item.chapter_number);
         const addedDate = item.created_at ? new Date(item.created_at).toISOString().slice(0, 10) : '';
         row.innerHTML = `
-            <a href="/chapter?story_id=${encodeURIComponent(storyId)}&chapter_id=${chapterId}" class="chapter-link">
-                <div class="chapter-main">
-                    <span class="chapter-number">Chapter ${item.chapter_number}</span>
-                    <span class="chapter-name"></span>
-                    ${isCurrent ? '<span class="chapter-current-badge" title="You\'re currently reading this chapter"><i class="fa-solid fa-bookmark"></i> Continue</span>' : ''}
+            <div class="chapter-row-shell">
+                <a href="/chapter?story_id=${encodeURIComponent(storyId)}&chapter_id=${chapterId}" class="chapter-link">
+                    <div class="chapter-main">
+                        <span class="chapter-number">Chapter ${displayNumber}</span>
+                        <span class="chapter-name"></span>
+                        ${isCurrent ? '<span class="chapter-current-badge" title="You\'re currently reading this chapter"><i class="fa-solid fa-bookmark"></i> Continue</span>' : ''}
+                    </div>
+                    <span class="chapter-status">
+                        <span class="chapter-status-label${isRead ? ' status-read' : ''}">${isRead ? 'Read' : 'Unread'}</span>
+                        ${addedDate ? `<span class="chapter-added-date">Added ${addedDate}</span>` : ''}
+                    </span>
+                </a>
+                <div class="file-menu-wrapper chapter-menu-wrapper">
+                    <button class="chapter-menu-button" title="Chapter options" onclick="event.preventDefault(); event.stopPropagation(); openChapterMenu(this, ${chapterId}, ${isRead})">
+                        <i class="fa-solid fa-ellipsis"></i>
+                    </button>
                 </div>
-                <span class="chapter-status">
-                    <span class="chapter-status-label${isRead ? ' status-read' : ''}">${isRead ? 'Read' : 'Unread'}</span>
-                    ${addedDate ? `<span class="chapter-added-date">Added ${addedDate}</span>` : ''}
-                </span>
-            </a>`;
+            </div>`;
         row.querySelector('.chapter-name').textContent = item.title || 'Untitled chapter';
         return row;
     }

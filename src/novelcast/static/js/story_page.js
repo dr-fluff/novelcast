@@ -277,7 +277,9 @@ window.openStoryMenu = function (btn) {
     const dropdown = document.createElement('div');
     dropdown.className = 'file-dropdown';
 
-    let items = `<button class="file-dropdown-item" onclick="updateStory()"><i class="fa-solid fa-arrows-rotate"></i> Update story</button>`;
+    const isStoryRead = section?.dataset.isStoryRead === 'true';
+    let items = `<button class="file-dropdown-item" onclick="setStoryReadState(${isStoryRead ? 'false' : 'true'})"><i class="fa-solid ${isStoryRead ? 'fa-envelope-open' : 'fa-check-double'}"></i> ${isStoryRead ? 'Mark story as unread' : 'Mark story as read'}</button>`;
+    items += `<button class="file-dropdown-item" onclick="updateStory()"><i class="fa-solid fa-arrows-rotate"></i> Update story</button>`;
 
     if (_isStoryOffline) {
         items += `<button class="file-dropdown-item danger" onclick="removeOfflineCopy()"><i class="fa-solid fa-cloud-arrow-down"></i> Remove from offline</button>`;
@@ -291,6 +293,57 @@ window.openStoryMenu = function (btn) {
     dropdown.innerHTML = items;
     wrapper.appendChild(dropdown);
     _activeDropdown = dropdown;
+};
+
+window.setStoryReadState = async function (isRead) {
+    closeActiveDropdown();
+    const section = document.querySelector('.story-page');
+    const storyId = section?.dataset.storyId;
+    if (!storyId) return;
+
+    try {
+        const res = await fetch(`/api/story-read-state/${storyId}`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({is_read: isRead}),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        location.reload();
+    } catch (err) {
+        window.showNotification?.(`Could not update story read state: ${err.message}`, 'error', 6000);
+    }
+};
+
+window.openChapterMenu = function (btn, chapterId, isRead) {
+    closeActiveDropdown();
+    const wrapper = btn.closest('.file-menu-wrapper');
+    const section = document.querySelector('.story-page');
+    const storyId = section?.dataset.storyId;
+    const dropdown = document.createElement('div');
+    dropdown.className = 'file-dropdown';
+    dropdown.innerHTML = `
+        <button class="file-dropdown-item" onclick="setChapterReadState(${storyId}, ${chapterId}, ${isRead ? 'false' : 'true'})">
+            <i class="fa-solid ${isRead ? 'fa-envelope-open' : 'fa-check'}"></i>
+            Mark as ${isRead ? 'unread' : 'read'}
+        </button>
+    `;
+    wrapper.appendChild(dropdown);
+    _activeDropdown = dropdown;
+};
+
+window.setChapterReadState = async function (storyId, chapterId, isRead) {
+    closeActiveDropdown();
+    try {
+        const res = await fetch('/api/chapter-read-state', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({story_id: storyId, chapter_id: chapterId, is_read: isRead}),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        location.reload();
+    } catch (err) {
+        window.showNotification?.(`Could not update chapter read state: ${err.message}`, 'error', 6000);
+    }
 };
 
 window.updateStory = async function () {

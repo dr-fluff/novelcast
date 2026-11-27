@@ -16,9 +16,15 @@ from novelcast.api.deps import (
     get_templates,
 )
 from novelcast.api.routes.pages.helpers import strip_duplicate_title_heading
-from novelcast.core.template_names import TemplateNames
 from novelcast.core.template_context import TemplateContext as ContextKey
+from novelcast.core.template_names import TemplateNames
 from novelcast.services import ChaptersService, ProgressService, SettingsService, StatsService, StoryService
+from novelcast.utils.chapter_order import (
+    get_adjacent_chapter_ids,
+    unique_chapters,
+)
+
+from .preferences import device_preference_key
 
 router = APIRouter()
 
@@ -55,13 +61,27 @@ def chapter(
     if content is None:
         raise HTTPException(status_code=404, detail="Chapter file missing")
 
-    ids = chapters.get_downloaded_ids(story_id)
-    idx = next((i for i, cid in enumerate(ids) if cid == chapter_id), None)
+    chapter_sort = "asc"
+    device_id = request.cookies.get("novelcast_device_id")
+    if current_user and device_id:
+        chapter_key = device_preference_key(device_id, "story.chapters.sort")
+        if chapter_key:
+            chapter_sort = settings_service.get_user_preference(
+                current_user["id"], chapter_key, "asc"
+            )
+    if chapter_sort not in ("asc", "desc"):
+        chapter_sort = "asc"
 
-    prev_id = ids[idx - 1] if idx is not None and idx > 0 else None
-    next_id = ids[idx + 1] if idx is not None and idx < len(ids) - 1 else None
+    chapter_list = chapters.list_by_story_filtered(story_id)
+    if not chapter_list:
+        chapter_list = chapters.list_by_story(story_id)
 
-    upcoming_chapter_ids = ids[idx + 1 : idx + 1 + PRECACHE_LOOKAHEAD] if idx is not None else []
+    prev_id, next_id, upcoming_chapter_ids = get_adjacent_chapter_ids(
+        chapter_list,
+        chapter_id,
+        chapter_sort,
+    )
+    ids = [int(item["id"]) for item in unique_chapters(chapter_list)]
 
     read_chapters: set[int] = set()
     if current_user and current_user.get("id"):
@@ -200,6 +220,7 @@ async def save_chapter_progress(
         # stays forward-only (enforced inside the repository's upsert),
         # so re-reading an earlier chapter never regresses it.
         progress.advance_furthest_chapter(current_user["id"], story_id, chapter_id, page)
+        progress.set_chapter_read(current_user["id"], story_id, chapter_id, True)
 
     return {"ok": True}
 

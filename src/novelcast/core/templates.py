@@ -1,5 +1,8 @@
 # novelcast/core/templates.py
 
+import hashlib
+from pathlib import Path
+
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
@@ -16,6 +19,12 @@ class AppTemplates(Jinja2Templates):
         self.env.globals["link_icon"] = link_icon
         self.env.globals["TemplateContext"] = TemplateContext
         self.env.globals["TemplateNames"] = TemplateNames
+
+        chapter_script = Path(__file__).resolve().parents[1] / "static" / "js" / "chapter_paginated.js"
+        try:
+            self.env.globals["asset_version"] = hashlib.sha256(chapter_script.read_bytes()).hexdigest()[:12]
+        except OSError:
+            self.env.globals["asset_version"] = "1"
 
     def TemplateResponse(self, name: str, context: dict, **kwargs) -> HTMLResponse:
         request: Request = context.get("request")

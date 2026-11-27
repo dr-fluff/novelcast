@@ -3,11 +3,17 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-UV_BIN="${UV_BIN:-/root/.local/bin/uv}"
+UV_BIN="${UV_BIN:-}"
 SERVICE_HELPER="$REPO_DIR/scripts/service.sh"
 
-# This is the database actually used by the production service.
-PRODUCTION_DB="/root/novelcast/db/novelcast.db"
+# Database used by the production service. Override with NOVELCAST_DB_PATH.
+if [ -n "${NOVELCAST_DB_PATH:-}" ]; then
+    PRODUCTION_DB="$NOVELCAST_DB_PATH"
+elif [ -f "$REPO_DIR/db/novelcast.db" ]; then
+    PRODUCTION_DB="$REPO_DIR/db/novelcast.db"
+else
+    PRODUCTION_DB="$REPO_DIR/data/novelcast.db"
+fi
 
 RELEASE_TAG="${1:-}"
 GITHUB_REPOSITORY="${2:-}"
@@ -18,7 +24,7 @@ BACKUP_DB=""
 BACKUP_CREATED=0
 
 # Resolve uv.
-if [ ! -x "$UV_BIN" ]; then
+if [ -z "$UV_BIN" ] || [ ! -x "$UV_BIN" ]; then
     UV_BIN="$(command -v uv || true)"
 fi
 
@@ -205,7 +211,7 @@ echo "==> Applying database migrations"
 
 if ! (
     cd "$REPO_DIR"
-    DATABASE_URL="sqlite:////root/novelcast/db/novelcast.db" \
+    DATABASE_URL="sqlite:///$PRODUCTION_DB" \
         "$UV_BIN" run --no-sync alembic upgrade head
 ); then
     echo "ERROR: Database migration failed." >&2

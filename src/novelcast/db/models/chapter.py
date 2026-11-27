@@ -92,6 +92,8 @@ class ChapterProgress(Base):
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     chapter_id: Mapped[int] = mapped_column(Integer, ForeignKey("chapters.id", ondelete="CASCADE"), nullable=False)
     page: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_read_explicit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
     anchor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 

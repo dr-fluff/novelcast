@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select, delete
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import aliased
 
@@ -100,28 +100,36 @@ class ProgressRepository(BaseRepository):
         check-then-write happens atomically in the database rather than
         as two round trips from Python."""
         with self.session() as db:
-            stmt = (
-                insert(ReadingProgress)
-                .values(
+            from novelcast.utils.chapter_order import chapter_order_number
+
+            chapter = db.get(Chapter, chapter_id)
+            if chapter is None:
+                return
+
+            reading = db.get(ReadingProgress, (user_id, story_id))
+            if reading is None:
+                db.add(ReadingProgress(
                     user_id=user_id,
                     story_id=story_id,
                     furthest_chapter_id=chapter_id,
                     last_position=last_position,
                     updated_at=datetime.now(UTC),
-                )
-                .on_conflict_do_update(
-                    index_elements=["user_id", "story_id"],
-                    set_={
-                        "furthest_chapter_id": chapter_id,
-                        "updated_at": datetime.now(UTC),
-                    },
-                    where=(
-                        (ReadingProgress.furthest_chapter_id.is_(None))
-                        | (ReadingProgress.furthest_chapter_id < chapter_id)
-                    ),
-                )
-            )
-            db.execute(stmt)
+                ))
+                return
+
+            chapter_number = chapter_order_number({
+                "chapter_number": chapter.chapter_number,
+                "title": chapter.title,
+            })
+            furthest = db.get(Chapter, reading.furthest_chapter_id) if reading.furthest_chapter_id else None
+            furthest_number = chapter_order_number({
+                "chapter_number": furthest.chapter_number,
+                "title": furthest.title,
+            }) if furthest else 0
+
+            if chapter_number > furthest_number:
+                reading.furthest_chapter_id = chapter_id
+                reading.updated_at = datetime.now(UTC)
 
     def get_chapter_page(self, user_id: int, chapter_id: int) -> dict | None:
         with self.session_no_commit() as db:
@@ -139,7 +147,14 @@ class ProgressRepository(BaseRepository):
         with self.session() as db:
             stmt = (
                 insert(ChapterProgress)
-                .values(user_id=user_id, chapter_id=chapter_id, page=page, anchor=anchor)
+                .values(
+                    user_id=user_id,
+                    chapter_id=chapter_id,
+                    page=page,
+                    anchor=anchor,
+                    is_read=False,
+                    is_read_explicit=False,
+                )
                 .on_conflict_do_update(
                     index_elements=["user_id", "chapter_id"],
                     set_={
@@ -150,6 +165,206 @@ class ProgressRepository(BaseRepository):
                 )
             )
             db.execute(stmt)
+
+    def get_read_chapter_ids(self, user_id: int, story_id: int) -> set[int]:
+        with self.session_no_commit() as db:
+            return set(db.scalars(
+                select(ChapterProgress.chapter_id)
+                .join(Chapter, Chapter.id == ChapterProgress.chapter_id)
+                .where(
+                    ChapterProgress.user_id == user_id,
+                    Chapter.story_id == story_id,
+                    ChapterProgress.is_read.is_(True),
+                )
+            ).all())
+
+    def get_explicit_read_chapter_ids(self, user_id: int, story_id: int) -> set[int]:
+        with self.session_no_commit() as db:
+            return set(db.scalars(
+                select(ChapterProgress.chapter_id)
+                .join(Chapter, Chapter.id == ChapterProgress.chapter_id)
+                .where(
+                    ChapterProgress.user_id == user_id,
+                    Chapter.story_id == story_id,
+                    ChapterProgress.is_read_explicit.is_(True),
+                    ChapterProgress.is_read.is_(True),
+                )
+            ).all())
+
+    def get_explicit_unread_chapter_ids(self, user_id: int, story_id: int) -> set[int]:
+        with self.session_no_commit() as db:
+            return set(db.scalars(
+                select(ChapterProgress.chapter_id)
+                .join(Chapter, Chapter.id == ChapterProgress.chapter_id)
+                .where(
+                    ChapterProgress.user_id == user_id,
+                    Chapter.story_id == story_id,
+                    ChapterProgress.is_read_explicit.is_(True),
+                    ChapterProgress.is_read.is_(False),
+                )
+            ).all())
+
+    def has_explicit_chapter_states(self, user_id: int, story_id: int) -> bool:
+        with self.session_no_commit() as db:
+            chapter_ids_subq = select(Chapter.id).where(Chapter.story_id == story_id)
+            return db.scalar(
+                select(ChapterProgress.id)
+                .where(
+                    ChapterProgress.user_id == user_id,
+                    ChapterProgress.chapter_id.in_(chapter_ids_subq),
+                )
+                .limit(1)
+            ) is not None
+
+    def set_chapter_read(self, user_id: int, story_id: int, chapter_id: int, is_read: bool) -> None:
+        with self.session() as db:
+            chapter = db.get(Chapter, chapter_id)
+            if chapter is None or chapter.story_id != story_id:
+                return
+
+            stmt = (
+                insert(ChapterProgress)
+                .values(
+                    user_id=user_id,
+                    chapter_id=chapter_id,
+                    page=0,
+                    anchor=0,
+                    is_read=is_read,
+                    is_read_explicit=True,
+                )
+                .on_conflict_do_update(
+                    index_elements=["user_id", "chapter_id"],
+                    set_={"is_read": is_read, "is_read_explicit": True, "updated_at": datetime.now(UTC)},
+                )
+            )
+            db.execute(stmt)
+
+            if is_read:
+                from novelcast.utils.chapter_order import chapter_order_number
+
+                reading = db.get(ReadingProgress, (user_id, story_id))
+                if reading is None:
+                    db.add(ReadingProgress(
+                        user_id=user_id,
+                        story_id=story_id,
+                        last_chapter_id=chapter_id,
+                        last_position=0,
+                        updated_at=datetime.now(UTC),
+                        furthest_chapter_id=chapter_id,
+                    ))
+                else:
+                    reading.last_chapter_id = chapter_id
+                    reading.last_position = 0
+                    reading.updated_at = datetime.now(UTC)
+
+                    if reading.furthest_chapter_id is None:
+                        reading.furthest_chapter_id = chapter_id
+                    else:
+                        furthest = db.get(Chapter, reading.furthest_chapter_id)
+                        furthest_number = chapter_order_number({
+                            "chapter_number": furthest.chapter_number,
+                            "title": furthest.title,
+                        }) if furthest else 0
+                        if chapter_order_number({
+                            "chapter_number": chapter.chapter_number,
+                            "title": chapter.title,
+                        }) > furthest_number:
+                            reading.furthest_chapter_id = chapter_id
+            else:
+                from novelcast.utils.chapter_order import chapter_order_number
+
+                reading = db.get(ReadingProgress, (user_id, story_id))
+                if reading:
+                    if reading.last_chapter_id == chapter_id:
+                        reading.last_chapter_id = None
+                        reading.last_position = 0
+                        reading.updated_at = datetime.now(UTC)
+
+                    remaining = db.scalars(
+                        select(Chapter)
+                        .join(ChapterProgress, ChapterProgress.chapter_id == Chapter.id)
+                        .where(
+                            ChapterProgress.user_id == user_id,
+                            Chapter.story_id == story_id,
+                            ChapterProgress.is_read.is_(True),
+                        )
+                    ).all()
+                    if remaining:
+                        furthest_remaining = max(
+                            remaining,
+                            key=lambda item: chapter_order_number({
+                                "chapter_number": item.chapter_number,
+                                "title": item.title,
+                            }),
+                        )
+                        reading.furthest_chapter_id = furthest_remaining.id
+                    else:
+                        reading.furthest_chapter_id = None
+                    reading.updated_at = datetime.now(UTC)
+
+    def set_story_read(self, user_id: int, story_id: int, is_read: bool) -> None:
+        with self.session() as db:
+            chapters = db.scalars(
+                select(Chapter)
+                .where(Chapter.story_id == story_id, Chapter.is_downloaded.is_(True))
+                .order_by(Chapter.chapter_number)
+            ).all()
+
+            if not is_read:
+                db.execute(delete(ReadingProgress).where(
+                    ReadingProgress.user_id == user_id,
+                    ReadingProgress.story_id == story_id,
+                ))
+                chapter_ids = [chapter.id for chapter in chapters]
+                if chapter_ids:
+                    db.execute(delete(ChapterProgress).where(
+                        ChapterProgress.user_id == user_id,
+                        ChapterProgress.chapter_id.in_(chapter_ids),
+                    ))
+                return
+
+            for chapter in chapters:
+                stmt = (
+                    insert(ChapterProgress)
+                    .values(
+                        user_id=user_id,
+                        chapter_id=chapter.id,
+                        page=0,
+                        anchor=0,
+                        is_read=True,
+                        is_read_explicit=False,
+                    )
+                    .on_conflict_do_update(
+                        index_elements=["user_id", "chapter_id"],
+                        set_={"is_read": True, "is_read_explicit": False, "updated_at": datetime.now(UTC)},
+                    )
+                )
+                db.execute(stmt)
+
+            if chapters:
+                from novelcast.utils.chapter_order import chapter_order_number
+
+                highest = max(
+                    chapters,
+                    key=lambda item: chapter_order_number({
+                        "chapter_number": item.chapter_number,
+                        "title": item.title,
+                    }),
+                )
+                reading = db.get(ReadingProgress, (user_id, story_id))
+                if reading is None:
+                    db.add(ReadingProgress(
+                        user_id=user_id,
+                        story_id=story_id,
+                        last_chapter_id=highest.id,
+                        furthest_chapter_id=highest.id,
+                        last_position=0,
+                        updated_at=datetime.now(UTC),
+                    ))
+                else:
+                    reading.last_chapter_id = highest.id
+                    reading.furthest_chapter_id = highest.id
+                    reading.updated_at = datetime.now(UTC)
 
     def delete_progress(self, user_id: int, story_id: int) -> None:
         with self.session() as db:
@@ -216,5 +431,4 @@ def _progress_to_dict(
         PROGRESS_FURTHEST_CHAPTER_NUMBER: furthest_chapter_number,
         PROGRESS_UPDATED_AT: row.updated_at,
     }
-    
-    
+

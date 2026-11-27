@@ -165,6 +165,7 @@
     color: var(--text, #334155);
     display: -webkit-box;
     -webkit-line-clamp: 3;
+    line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
     overflow-wrap: break-word;
@@ -200,6 +201,14 @@
 
 /* ── Chapter list ─────────────────────────────────────────────────────── */
 
+.collapsible-card:has(#chapterList) {
+    overflow: visible;
+}
+
+.collapsible-card:has(#chapterList) .collapsible-body {
+    overflow: visible;
+}
+
 .chapter-list {
     list-style: none;
     padding: 0;
@@ -210,10 +219,13 @@
 }
 
 .chapter-item {
+    position: relative;
     border-radius: 0;
-    overflow: hidden;
-    content-visibility: auto;
-    contain-intrinsic-size: 0 58px;
+    overflow: visible;
+}
+
+.chapter-item:has(.file-dropdown) {
+    z-index: 300;
 }
 
 .chapter-item + .chapter-item {
@@ -239,6 +251,45 @@
 
 .chapter-link:hover {
     background: rgba(0, 0, 0, 0.03);
+}
+
+.chapter-row-shell {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    width: 100%;
+}
+
+.chapter-row-shell .chapter-link {
+    flex: 1;
+    min-width: 0;
+}
+
+.chapter-menu-wrapper {
+    flex: 0 0 auto;
+    z-index: 301;
+}
+
+.chapter-menu-wrapper .file-dropdown {
+    min-width: 170px;
+}
+
+.chapter-menu-button {
+    width: 36px;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted, #94a3b8);
+    cursor: pointer;
+}
+
+.chapter-menu-button:hover {
+    background: rgba(148, 163, 184, 0.12);
+    color: var(--text, #0f172a);
 }
 
 .chapter-main {

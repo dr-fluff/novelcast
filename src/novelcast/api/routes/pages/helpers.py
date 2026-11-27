@@ -1,8 +1,8 @@
 # novelcast/api/routes/pages/helpers.py
 import logging
+import re
 from urllib.parse import quote
 
-import re
 from bs4 import BeautifulSoup
 
 from novelcast.core.library_constants import (
@@ -233,7 +233,7 @@ def story_card(story: dict) -> dict:
     last_read = (story.get("progress") or {}).get("last_read_chapter", 0) or 0
     progress_percent = int(round((last_read / downloaded) * 100)) if downloaded else 0
     progress_percent = max(0, min(100, progress_percent))
-    
+
 
     return {
         "id": story.get("id"),
@@ -277,9 +277,35 @@ def resolve_progress(
                 if last_chapter:
                     last_read_title = last_chapter.get("title") or f"Chapter {last_chapter.get('chapter_number')}"
 
+            explicit_read_ids = progress.get_read_chapter_ids(user["id"], story_id)
             furthest_chapter_id = prog.get("furthest_chapter_id")
-            if furthest_chapter_id:
-                read_chapters = {c["id"] for c in chapter_list if c["id"] <= furthest_chapter_id}
+            furthest_chapter = next(
+                (chapter for chapter in chapter_list if chapter["id"] == furthest_chapter_id),
+                None,
+            )
+
+            if furthest_chapter:
+                from novelcast.utils.chapter_order import chapter_order_number
+
+                furthest_number = chapter_order_number(furthest_chapter)
+                furthest_read_ids = {
+                    chapter["id"]
+                    for chapter in chapter_list
+                    if chapter_order_number(chapter) <= furthest_number
+                }
+                explicit_unread_ids = progress.get_explicit_unread_chapter_ids(user["id"], story_id)
+                explicit_read_ids = progress.get_explicit_read_chapter_ids(user["id"], story_id)
+                read_chapters = (explicit_read_ids | furthest_read_ids).intersection(
+                    {chapter["id"] for chapter in chapter_list}
+                )
+                read_chapters -= explicit_unread_ids
+            elif progress.has_explicit_chapter_states(user["id"], story_id):
+                explicit_read_ids = progress.get_explicit_read_chapter_ids(user["id"], story_id)
+                explicit_unread_ids = progress.get_explicit_unread_chapter_ids(user["id"], story_id)
+                read_chapters = explicit_read_ids.intersection(
+                    {chapter["id"] for chapter in chapter_list}
+                )
+                read_chapters -= explicit_unread_ids
 
     return read_chapters, last_chapter_id, last_read_title
 
@@ -294,10 +320,15 @@ def _format_duration(minutes: float) -> str:
         return f"{hours} hr"
     return f"{mins} min"
 
-def progress_percent(chapter_list: list[dict], read_chapters: set[int], progress_row: dict | None, last_chapter_id: int | None) -> int:
+def progress_percent(
+    chapter_list: list[dict],
+    read_chapters: set[int],
+    progress_row: dict | None,
+    last_chapter_id: int | None,
+) -> int:
     total_chapters = len(chapter_list)
-    if not progress_row or not last_chapter_id or total_chapters <= 0:
-        return None
+    if not progress_row or total_chapters <= 0:
+        return 0
 
     chapters_read = len(read_chapters)
     percent_complete = max(0, min(100, int(round((chapters_read / total_chapters) * 100))))
@@ -317,8 +348,14 @@ def build_reading_progress_card(
     total_chapters = len(chapter_list)
     chapters_read = len(read_chapters)
 
+    from novelcast.utils.chapter_order import chapter_order_number
+
     last_chapter_number = next(
-        (c.get("chapter_number") for c in chapter_list if c["id"] == last_chapter_id),
+        (
+            chapter_order_number(chapter)
+            for chapter in chapter_list
+            if chapter["id"] == last_chapter_id
+        ),
         None,
     )
 

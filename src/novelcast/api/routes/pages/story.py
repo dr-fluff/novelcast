@@ -14,6 +14,8 @@ from novelcast.api.deps import (
     get_stories,
     get_templates,
 )
+from novelcast.core.template_context import TemplateContext as ContextKey
+from novelcast.core.template_names import TemplateNames
 from novelcast.services import (
     ChaptersService,
     ProgressService,
@@ -21,8 +23,6 @@ from novelcast.services import (
     StatsService,
     StoryService,
 )
-from novelcast.core.template_names import TemplateNames
-from novelcast.core.template_context import TemplateContext as ContextKey
 
 from .helpers import build_reading_progress_card, resolve_progress
 from .preferences import device_preference_key
@@ -54,6 +54,9 @@ def story(
         story_authors = stories.get_story_authors(story_id)
         # extra_patterns = get_chapter_filter(request).get_enabled_regexes()
         chapter_list = chapters.list_by_story_filtered(story_id)
+        from novelcast.utils.chapter_order import unique_chapters
+
+        chapter_list = unique_chapters(chapter_list)
         story_files = None
         progress_row = progress.get_progress(current_user["id"], story_id) if current_user else None
 
@@ -138,6 +141,45 @@ def story_files(
             ContextKey.STORY_FILES: stories.get_story_files(story_id),
         },
     )
+
+@router.post("/api/story-read-state/{story_id}")
+async def set_story_read_state(
+    story_id: int,
+    request: Request,
+    current_user: dict | None = Depends(get_current_user),
+    progress: ProgressService = Depends(get_progress),
+):
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    body = await request.json()
+    is_read = body.get("is_read")
+    if not isinstance(is_read, bool):
+        raise HTTPException(status_code=400, detail="is_read boolean required")
+
+    progress.set_story_read(current_user["id"], story_id, is_read)
+    return {"ok": True}
+
+
+@router.post("/api/chapter-read-state")
+async def set_chapter_read_state(
+    request: Request,
+    current_user: dict | None = Depends(get_current_user),
+    progress: ProgressService = Depends(get_progress),
+):
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    body = await request.json()
+    chapter_id = body.get("chapter_id")
+    story_id = body.get("story_id")
+    is_read = body.get("is_read")
+    if not chapter_id or not story_id or not isinstance(is_read, bool):
+        raise HTTPException(status_code=400, detail="chapter_id, story_id, and is_read required")
+
+    progress.set_chapter_read(current_user["id"], story_id, chapter_id, is_read)
+    return {"ok": True}
+
 
 @router.delete("/api/story-progress/{story_id}")
 async def delete_story_progress(

@@ -90,7 +90,7 @@ class PaginatedEReader {
 
     registerServiceWorker() {
         if (!('serviceWorker' in navigator)) return;
-        navigator.serviceWorker.register('/sw.js').catch(() => {
+        navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {
             // If registration fails (unsupported context, etc.) the reader
             // still works — it just falls back to normal network requests
             // with no background precaching.
@@ -492,11 +492,9 @@ class PaginatedEReader {
                 keepalive: true,
             };
 
-            if (window.NovelcastOffline?.queuedFetch) {
-                window.NovelcastOffline.queuedFetch(url, options).catch(() => {});
-            } else {
-                fetch(url, options).catch(() => {});
-            }
+            fetch(url, options).catch(() => {
+                window.NovelcastOffline?.queuedFetch?.(url, options).catch(() => {});
+            });
         }
     }
 
@@ -749,6 +747,7 @@ class PaginatedEReader {
         }
 
         this.saveProgress(i, this.state.totalPages);
+        this.flushProgress(false);
         this.updateUI();
     }
 
@@ -798,17 +797,32 @@ class PaginatedEReader {
     nextPage = () => {
         const { currentPage, totalPages, nextChapterId, storyId } = this.state;
         const cleanNext = !nextChapterId || nextChapterId === 'None' ? null : nextChapterId;
-        if (currentPage < totalPages - 1) this.render(currentPage + 1);
-        else if (cleanNext) window.location.href = `/chapter?story_id=${storyId}&chapter_id=${cleanNext}&page=0`;
-        else window.location.href = `/story?story_id=${storyId}`;
+        if (currentPage < totalPages - 1) {
+            this.render(currentPage + 1);
+        } else {
+            this.saveProgress(totalPages - 1, totalPages);
+            this.flushProgress(false);
+            if (cleanNext) {
+                window.location.href = `/chapter?story_id=${storyId}&chapter_id=${cleanNext}&page=0`;
+            } else {
+                window.location.href = `/story?story_id=${storyId}`;
+            }
+        }
     };
 
     prevPage = () => {
         const { currentPage, prevChapterId, storyId } = this.state;
         const cleanPrev = !prevChapterId || prevChapterId === 'None' ? null : prevChapterId;
-        if (currentPage > 0) this.render(currentPage - 1);
-        else if (cleanPrev) window.location.href = `/chapter?story_id=${storyId}&chapter_id=${cleanPrev}&lastPage=1`;
-        else window.location.href = `/story?story_id=${storyId}`;
+        if (currentPage > 0) {
+            this.render(currentPage - 1);
+        } else {
+            this.flushProgress(false);
+            if (cleanPrev) {
+                window.location.href = `/chapter?story_id=${storyId}&chapter_id=${cleanPrev}&lastPage=1`;
+            } else {
+                window.location.href = `/story?story_id=${storyId}`;
+            }
+        }
     };
 
     handleKey(e) {
@@ -985,6 +999,7 @@ class PaginatedEReader {
         this.el.nextBtn?.addEventListener('click', this.nextPage);
         this.el.prevBtn?.addEventListener('click', this.prevPage);
         this.el.backBtn?.addEventListener('click', () => {
+            this.flushProgress(false);
             window.location.href = '/';
         });
 

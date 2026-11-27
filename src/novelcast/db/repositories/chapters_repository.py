@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 from novelcast.db.models.chapter import Chapter, ChapterFile
 from novelcast.db.models.story import Story
 from novelcast.db.repositories.base import BaseRepository
+from novelcast.utils.chapter_order import unique_chapters
 
 
 class ChaptersRepository(BaseRepository):
@@ -125,16 +126,18 @@ class ChaptersRepository(BaseRepository):
 
     def get_downloaded_ids(self, story_id: int) -> list[int]:
         with self.session_no_commit() as db:
-            return list(
-                db.scalars(
-                    select(Chapter.id)
-                    .where(
-                        Chapter.story_id == story_id,
-                        Chapter.is_downloaded,
-                    )
-                    .order_by(Chapter.chapter_number)
-                ).all()
-            )
+            rows = db.execute(
+                select(Chapter.id, Chapter.chapter_number, Chapter.title)
+                .where(
+                    Chapter.story_id == story_id,
+                    Chapter.is_downloaded,
+                )
+            ).all()
+            chapters = [
+                {"id": row.id, "chapter_number": row.chapter_number, "title": row.title}
+                for row in rows
+            ]
+            return [chapter["id"] for chapter in unique_chapters(chapters)]
 
     def get_chapter_numbers(self, story_id: int) -> set[int]:
         with self.session_no_commit() as db:
@@ -185,7 +188,7 @@ class ChaptersRepository(BaseRepository):
 
             return chapter.id
 
-    
+
     def upsert(
         self,
         story_id: int,

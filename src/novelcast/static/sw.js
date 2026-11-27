@@ -3,8 +3,8 @@
 
 importScripts('/static/js/offline-db.js');
 
-const CACHE_NAME = 'novelcast-chapters-v2';
-const SHELL_CACHE_NAME = 'novelcast-shell-v2';
+const CACHE_NAME = 'novelcast-chapters-v4';
+const SHELL_CACHE_NAME = 'novelcast-shell-v4';
 const MAX_RETRIES = 3;
 const RETRY_BASE_DELAY_MS = 1000;
 
@@ -71,12 +71,12 @@ self.addEventListener('fetch', (event) => {
         cacheUrl.searchParams.delete('anchor');
         cacheUrl.searchParams.delete('lastPage');
         const cacheKey = new Request(cacheUrl.toString(), { method: 'GET' });
-        event.respondWith(cacheFirst(cacheKey, CACHE_NAME));
+        event.respondWith(networkFirst(cacheKey, CACHE_NAME));
         return;
     }
 
     if (url.pathname.startsWith('/static/')) {
-        event.respondWith(cacheFirst(event.request, SHELL_CACHE_NAME, { revalidate: true }));
+        event.respondWith(networkFirst(event.request, SHELL_CACHE_NAME));
         return;
     }
 
@@ -85,6 +85,19 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 });
+
+async function networkFirst(request, cacheName) {
+    const cache = await caches.open(cacheName);
+    try {
+        const response = await fetch(request);
+        if (response && response.ok) await cache.put(request, response.clone());
+        return response;
+    } catch (e) {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        throw e;
+    }
+}
 
 async function cacheFirst(request, cacheName, { revalidate = false } = {}) {
     const cache = await caches.open(cacheName);
