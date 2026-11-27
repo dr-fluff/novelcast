@@ -138,3 +138,47 @@ def test_upsert_does_not_move_chapter_on_url_conflict(tmp_path):
     finally:
         Base.metadata.drop_all(engine)
         engine.dispose()
+
+
+def test_downloaded_listing_excludes_legacy_rows_beyond_latest_online():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    repo = ChaptersRepository(Session)
+
+    try:
+        with Session() as db:
+            story = Story(
+                title="Test story",
+                story_site_id="test-story-latest-online",
+                source_url="https://example.com/story",
+                latest_online_chapter=198,
+            )
+            db.add(story)
+            db.flush()
+            story_id = story.id
+            db.add_all([
+                Chapter(
+                    story_id=story_id,
+                    chapter_number=198,
+                    title="The Path of Ascension Chapter 537",
+                    url="https://example.com/story#chapter-198",
+                    is_downloaded=True,
+                ),
+                Chapter(
+                    story_id=story_id,
+                    chapter_number=529,
+                    title="The Path of Ascension Chapter 529",
+                    url="https://example.com/story#chapter-529",
+                    is_downloaded=True,
+                ),
+            ])
+            db.commit()
+
+        chapters = repo.get_downloaded_listing(story_id)
+
+        assert [chapter["chapter_number"] for chapter in chapters] == [198]
+        assert chapters[0]["title"] == "The Path of Ascension Chapter 537"
+    finally:
+        Base.metadata.drop_all(engine)
+        engine.dispose()

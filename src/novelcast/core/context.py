@@ -191,7 +191,6 @@ class AppContext:
         self.users = UserService(self.users_repo)
         self.auth = AuthService(self.users_repo)
         self.files = FileService(self.files_repo)
-        self.chapters = ChaptersService(self.chapters_repo)
         self.progress = ProgressService(self.progress_repo)
         self.stats = StatsService(self.stats_repo)
 
@@ -205,6 +204,10 @@ class AppContext:
         self.settings.migrate_server_secrets()
 
         self.chapter_filter = ChapterFilterService(self.chapter_pattern_repo)
+        self.chapters = ChaptersService(
+            self.chapters_repo,
+            chapter_filter=self.chapter_filter,
+        )
 
         server_settings = self.settings.get_resolved_server_settings()
         stories_dir: str | None = (

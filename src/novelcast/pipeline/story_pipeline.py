@@ -1,6 +1,7 @@
 # novelcast/pipeline/story_pipeline.py
 
 import copy
+import hashlib
 import json
 import logging
 import shutil
@@ -110,17 +111,30 @@ class StoryPipeline:
 
         existing = self.chapters_repo.get_chapter_numbers(story_id)
         restored_chapters = self._restore_missing_chapter_files(story_id, base_dir, story)
+        existing_by_number = {
+            chapter["chapter_number"]: chapter
+            for chapter in self.chapters_repo.get_by_story(story_id)
+        }
         new_chapters = []
         online_numbers = []
 
         for ch in story.get("chapters", []):
             online_numbers.append(ch["number"])
 
+            current = existing_by_number.get(ch["number"])
             if ch["number"] in existing:
-                continue
+                if current is None or (current.get("title") or "").strip().casefold() == (
+                    ch.get("title") or ""
+                ).strip().casefold():
+                    continue
 
             self._persist_chapter(story_id, base_dir, story, ch)
             new_chapters.append(ch["number"])
+            existing.add(ch["number"])
+            existing_by_number[ch["number"]] = {
+                "chapter_number": ch["number"],
+                "title": ch.get("title"),
+            }
 
         self._write_metadata_json(base_dir, story)
         self._update_append_stats(story_id, online_numbers)
@@ -297,9 +311,15 @@ class StoryPipeline:
     # INTERNAL HELPERS
     # ─────────────────────────────
     def _persist_chapter(self, story_id, base_dir: Path, story: dict, ch: dict) -> int:
-        title_safe = self.file_utils.safe(ch.get("title") or "")
         num = ch["number"]
-        filename = f"{num:03d}_{title_safe or f'chapter_{num:03d}'}.html"
+        chapter_url = ch.get("url")
+        if not chapter_url:
+            story_url = story.get("source_url") or story.get("url") or ""
+            chapter_url = f"{story_url}#chapter-{num}" if story_url else None
+
+        identity = chapter_url or f"{story_id}:{num}"
+        identity_hash = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+        filename = f"chapter_{identity_hash}.html"
 
         path = self.file_utils.write_chapter(
             base_dir,
@@ -307,15 +327,8 @@ class StoryPipeline:
             ch["content"],
         )
 
-        chapter_url = ch.get("url")
-
         if not chapter_url:
-            story_url = story.get("source_url") or story.get("url") or ""
-            chapter_url = (
-                f"{story_url}#chapter-{ch['number']}"
-                if story_url
-                else path.as_uri()
-            )
+            chapter_url = path.as_uri()
 
         self.chapters_repo.upsert(
             story_id,
@@ -384,12 +397,13 @@ class StoryPipeline:
     def _update_append_stats(self, story_id: int, online_numbers: list[int]):
         downloaded = self.chapters_repo.get_downloaded_numbers(story_id)
         total_local = len(self.chapters_repo.get_chapter_numbers(story_id))
+        current_downloaded = downloaded.intersection(online_numbers)
 
         self.stories_repo.update_chapter_stats(
             story_id,
             max(total_local, len(online_numbers)),
             len(downloaded),
-            max(downloaded) if downloaded else None,
+            max(current_downloaded) if current_downloaded else None,
             max(online_numbers) if online_numbers else None,
             len(online_numbers),
         )

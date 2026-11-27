@@ -57,6 +57,31 @@ def test_persist_chapter_preserves_source_url(tmp_path):
     assert "#chapter-1" not in saved_url
 
 
+def test_persist_chapter_reuses_filename_when_title_changes(tmp_path):
+    chapters_repo = FakeChaptersRepository()
+    pipeline = StoryPipeline(
+        stories_repo=None,
+        chapters_repo=chapters_repo,
+        file_utils=FakeFileUtils(),
+    )
+    story = {"source_url": "https://example.com/story"}
+    chapter = {
+        "number": 1,
+        "title": "Old title",
+        "url": "https://example.com/story/chapter/1",
+        "content": "Old content",
+    }
+
+    pipeline._persist_chapter(1, tmp_path, story, chapter)
+    chapter.update(number=2, title="New title", content="Updated content")
+    pipeline._persist_chapter(1, tmp_path, story, chapter)
+
+    paths = list(tmp_path.glob("*.html"))
+    assert len(paths) == 1
+    assert paths[0].read_text(encoding="utf-8") == "Updated content"
+    assert chapters_repo.upserts[0][4] == chapters_repo.upserts[1][4]
+
+
 class FakeStoriesRepository:
     def __init__(self, local_path):
         self.local_path = str(local_path)
@@ -117,3 +142,71 @@ def test_append_does_not_report_existing_chapter_as_new(tmp_path):
     assert result == [2]
     assert len(chapters_repo.upserts) == 1
     assert chapters_repo.upserts[0][1] == 2
+
+
+def test_append_persists_changed_title_at_existing_chapter_number(tmp_path):
+    existing_file = tmp_path / "001_Chapter_198.html"
+    existing_file.write_text("Old chapter content", encoding="utf-8")
+
+    class ExistingChapterRepository(FakeAppendChaptersRepository):
+        def get_by_story(self, story_id):
+            return [{
+                "chapter_number": 198,
+                "title": "Chapter 198",
+                "file_path": str(existing_file),
+            }]
+
+        def get_chapter_numbers(self, story_id):
+            return {198}
+
+        def get_downloaded_numbers(self, story_id):
+            return {198}
+
+    chapters_repo = ExistingChapterRepository()
+    pipeline = StoryPipeline(
+        stories_repo=FakeStoriesRepository(tmp_path),
+        chapters_repo=chapters_repo,
+        file_utils=FakeFileUtils(),
+    )
+
+    result = pipeline.append_new_chapters(
+        story_id=1,
+        story={
+            "author": "Test Author",
+            "title": "Test Story",
+            "source_url": "https://example.com/story",
+            "chapters": [{
+                "number": 198,
+                "title": "The Path of Ascension Chapter 537",
+                "content": "New chapter content",
+            }],
+        },
+    )
+
+    assert result == [198]
+    assert len(chapters_repo.upserts) == 1
+    assert chapters_repo.upserts[0][2] == "The Path of Ascension Chapter 537"
+
+
+def test_append_stats_ignore_downloaded_legacy_chapters():
+    class StatsStoriesRepository:
+        def update_chapter_stats(self, *args):
+            self.stats = args
+
+    class StatsChaptersRepository:
+        def get_downloaded_numbers(self, story_id):
+            return {1, 198, 529}
+
+        def get_chapter_numbers(self, story_id):
+            return {1, 198, 529}
+
+    stories_repo = StatsStoriesRepository()
+    pipeline = StoryPipeline(
+        stories_repo=stories_repo,
+        chapters_repo=StatsChaptersRepository(),
+        file_utils=FakeFileUtils(),
+    )
+
+    pipeline._update_append_stats(1, list(range(1, 199)))
+
+    assert stories_repo.stats[3] == 198

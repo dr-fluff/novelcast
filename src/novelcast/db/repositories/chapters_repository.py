@@ -1,10 +1,11 @@
 # novelcast/db/repositories/chapters_repository.py
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import selectinload
 
 from novelcast.db.models.chapter import Chapter, ChapterFile
+from novelcast.db.models.story import Story
 from novelcast.db.repositories.base import BaseRepository
 
 
@@ -56,9 +57,14 @@ class ChaptersRepository(BaseRepository):
                     Chapter.title,
                     Chapter.created_at,
                 )
+                .join(Story, Story.id == Chapter.story_id)
                 .where(
                     Chapter.story_id == story_id,
                     Chapter.is_downloaded,
+                    or_(
+                        Story.latest_online_chapter.is_(None),
+                        Chapter.chapter_number <= Story.latest_online_chapter,
+                    ),
                 )
                 .order_by(Chapter.chapter_number)
             ).all()
@@ -92,9 +98,14 @@ class ChaptersRepository(BaseRepository):
                     Chapter.title,
                     Chapter.created_at,
                 )
+                .join(Story, Story.id == Chapter.story_id)
                 .where(
                     Chapter.story_id.in_(story_ids),
                     Chapter.is_downloaded,
+                    or_(
+                        Story.latest_online_chapter.is_(None),
+                        Chapter.chapter_number <= Story.latest_online_chapter,
+                    ),
                 )
                 .order_by(Chapter.story_id, Chapter.chapter_number)
             ).all()
