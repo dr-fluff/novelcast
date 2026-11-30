@@ -49,3 +49,16 @@ def test_descending_sort_places_533_after_534():
     assert prev_id is None
     assert next_id == 5012
     assert upcoming == [5012, 5011]
+
+
+def test_book_chapter_titles_keep_their_unique_source_order():
+    chapters = [
+        {"id": 1, "chapter_number": 1, "title": "Book One: Chapter 1"},
+        {"id": 2, "chapter_number": 2, "title": "Book One: Chapter 2"},
+        {"id": 3, "chapter_number": 3, "title": "Book Two: Chapter 1"},
+    ]
+
+    prev_id, next_id, _ = get_adjacent_chapter_ids(chapters, 2)
+
+    assert prev_id == 1
+    assert next_id == 3

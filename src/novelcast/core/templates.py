@@ -51,7 +51,10 @@ class AppTemplates(Jinja2Templates):
                 current_user = context.get("current_user")
                 settings = request.app.state.ctx.settings
                 if current_user:
-                    device_id = request.cookies.get("nc_device_id")
+                    # ``novelcast_device_id`` is the shared browser identity
+                    # used by the library, story page, and reader.  Keep the
+                    # old name as a read-only migration fallback.
+                    device_id = request.cookies.get("novelcast_device_id") or request.cookies.get("nc_device_id")
                     user_settings = settings.get_user_settings(current_user["id"], device_id=device_id)
                     theme = user_settings.get("chapter_theme") or theme
             except (AttributeError, KeyError):

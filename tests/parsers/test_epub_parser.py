@@ -111,3 +111,24 @@ def test_extract_uses_spine_order_for_mixed_chapter_labels(tmp_path):
 
     assert [chapter["number"] for chapter in chapters] == [1, 2, 3, 4, 5]
     assert [chapter["title"] for chapter in chapters] == titles
+
+
+def test_extract_accepts_book_and_repeated_chapter_labels(tmp_path):
+    epub_path = tmp_path / "book-chapters.epub"
+    titles = ["Book 1: Chapter 1", "Book 1: Chapter 2", "Book 2: Chapter 1"]
+
+    with ZipFile(epub_path, "w") as epub:
+        epub.writestr(
+            "META-INF/container.xml",
+            '''<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>''',
+        )
+        manifest = "".join(f'<item id="c{i}" href="c{i}.xhtml" />' for i in range(1, 4))
+        spine = "".join(f'<itemref idref="c{i}" />' for i in range(1, 4))
+        epub.writestr("OEBPS/content.opf", f"<package><manifest>{manifest}</manifest><spine>{spine}</spine></package>")
+        for index, title in enumerate(titles, 1):
+            epub.writestr(f"OEBPS/c{index}.xhtml", f"<html><body><h1>{title}</h1></body></html>")
+
+    chapters = EpubParser(patterns=[r"\bbook\s+\d+\s*[:.,-]?\s*chapter\s+(\d+)\b"]).extract(epub_path)
+
+    assert [chapter["number"] for chapter in chapters] == [1, 2, 3]
+    assert [chapter["title"] for chapter in chapters] == titles

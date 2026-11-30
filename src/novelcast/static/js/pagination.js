@@ -119,8 +119,21 @@ function createPaginator({ getItems, pagerEl, pageSize = PAGE_SIZE, renderPage =
     let sortMode = document.querySelector('.story-page')?.dataset.chapterSort || 'asc';
 
     function chapterOrderNumber(item) {
-        const match = String(item.title || '').match(/\bchapter\s*#?\s*(\d+)\b/i);
+        const title = String(item.title || '');
+        // Book/volume chapter labels commonly restart at one.  The stored
+        // number is a unique source-order index, so retain it for sorting.
+        if (/\b(?:book|volume|vol\.)\b.*?\bchapter\s*#?\s*\d+\b/i.test(title)) {
+            return Number(item.chapter_number) || 0;
+        }
+        const match = title.match(/\bchapter\s*#?\s*(\d+)\b/i);
         return match ? Number(match[1]) : (Number(item.chapter_number) || 0);
+    }
+
+    function chapterDisplayLabel(item) {
+        const title = String(item.title || '');
+        const match = title.match(/\b((?:book|volume|vol\.)\b.*?)(?:[:.,—–-]\s*|\s+)\b(chapter\s*#?\s*\d+)\b/i);
+        if (match) return `${match[1].replace(/\bvol\./i, 'Volume')} · ${match[2]}`;
+        return `Chapter ${chapterOrderNumber(item)}`;
     }
 
     function sortedItems() {
@@ -149,7 +162,7 @@ function createPaginator({ getItems, pagerEl, pageSize = PAGE_SIZE, renderPage =
         const chapterId = Number(item.id);
         const isRead = readChapters.has(chapterId);
         const isCurrent = lastChapterId === chapterId;
-        const displayNumber = chapterOrderNumber(item);
+        const displayNumber = chapterDisplayLabel(item);
         const row = document.createElement('li');
         row.className = `chapter-item${isRead ? ' chapter-read' : ''}${isCurrent ? ' chapter-current' : ''}`;
         row.dataset.chapterId = String(chapterId);
@@ -159,7 +172,7 @@ function createPaginator({ getItems, pagerEl, pageSize = PAGE_SIZE, renderPage =
             <div class="chapter-row-shell">
                 <a href="/chapter?story_id=${encodeURIComponent(storyId)}&chapter_id=${chapterId}" class="chapter-link">
                     <div class="chapter-main">
-                        <span class="chapter-number">Chapter ${displayNumber}</span>
+                        <span class="chapter-number">${displayNumber}</span>
                         <span class="chapter-name"></span>
                         ${isCurrent ? '<span class="chapter-current-badge" title="You\'re currently reading this chapter"><i class="fa-solid fa-bookmark"></i> Continue</span>' : ''}
                     </div>

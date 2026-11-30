@@ -966,6 +966,7 @@ _NUMBER_WORDS = (
 
 DEFAULT_CHAPTER_PATTERNS: dict[str, str] = {
     r"^(\d+)\s*[-–—‑−]": "Leading number (53 —, 102 —)",
+    r"\bbook\s+\d+\s*[:.,-]?\s*chapter\s+(\d+)\b": "Book and chapter (Book 2: Chapter 1)",
     r"\bchapter\s*:?\s*(\d+)": "Chapter format (Chapter 1, Chapter: 1)",
     r"\bchapter\s*\?+": "Unknown chapter (Chapter ???)",
     r"\bch\.?\s*(\d+)": "Short form (Ch. 42, Ch42)",

@@ -100,12 +100,13 @@ class PaginatedEReader {
     getDeviceId() {
         if (typeof window.getNovelcastDeviceId === 'function') return window.getNovelcastDeviceId();
 
-        // Try localStorage first (works in normal browsing, may be blocked
+        // Try the shared device identity first (works in normal browsing, may be blocked
         // under strict tracking protection or private browsing).
         try {
-            let id = localStorage.getItem('nc_device_id');
+            let id = localStorage.getItem('novelcastDeviceId') || localStorage.getItem('nc_device_id');
             if (id) {
-                document.cookie = `nc_device_id=${encodeURIComponent(id)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
+                localStorage.setItem('novelcastDeviceId', id);
+                document.cookie = `novelcast_device_id=${encodeURIComponent(id)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
                 return id;
             }
         } catch (e) {
@@ -114,22 +115,23 @@ class PaginatedEReader {
 
         // Fallback: cookie-based device id, which tends to survive strict
         // tracking protection since it's first-party storage on this origin.
-        const match = document.cookie.match(/(?:^|; )nc_device_id=([^;]+)/);
+        const match = document.cookie.match(/(?:^|; )(?:novelcast_device_id|nc_device_id)=([^;]+)/);
         if (match) {
             const id = decodeURIComponent(match[1]);
             try {
-                localStorage.setItem('nc_device_id', id);
+                localStorage.setItem('novelcastDeviceId', id);
             } catch (e) {}
+            document.cookie = `novelcast_device_id=${encodeURIComponent(id)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
             return id;
         }
 
         // Neither exists — mint a new id and persist wherever we can.
         const id = this.generateUUID();
         try {
-            localStorage.setItem('nc_device_id', id);
+            localStorage.setItem('novelcastDeviceId', id);
         } catch (e) {}
         try {
-            document.cookie = `nc_device_id=${encodeURIComponent(id)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
+            document.cookie = `novelcast_device_id=${encodeURIComponent(id)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
         } catch (e) {}
         return id;
     }

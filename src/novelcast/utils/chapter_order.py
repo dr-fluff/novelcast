@@ -1,10 +1,19 @@
 import re
 
 _CHAPTER_NUMBER_RE = re.compile(r"(?i)\bchapter\s*#?\s*(\d+)\b")
+# A chapter number may restart for every book/volume.  In that case the
+# persisted number is the parser's unique spine/source index and is the only
+# unambiguous ordering key.  Do not let the repeated author-facing label
+# reorder Book 2, Chapter 1 before Book 1, Chapter 2.
+_BOOK_CHAPTER_RE = re.compile(
+    r"(?i)\b(?:book|volume|vol\.)\b.*?\bchapter\s*#?\s*\d+\b"
+)
 
 
 def chapter_order_number(chapter: dict) -> int:
     title = chapter.get("title") or ""
+    if _BOOK_CHAPTER_RE.search(str(title)):
+        return int(chapter.get("chapter_number") or 0)
     match = _CHAPTER_NUMBER_RE.search(str(title))
     if match:
         return int(match.group(1))

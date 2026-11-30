@@ -83,17 +83,25 @@ window.toggleUserMenu = function () {
 
 window.getNovelcastDeviceId = function () {
     try {
-        const storedId = localStorage.getItem('nc_device_id');
+        const storedId = localStorage.getItem('novelcastDeviceId') || localStorage.getItem('nc_device_id');
         if (storedId) {
-            document.cookie = `nc_device_id=${encodeURIComponent(storedId)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
+            localStorage.setItem('novelcastDeviceId', storedId);
+            document.cookie = `novelcast_device_id=${encodeURIComponent(storedId)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
             return storedId;
         }
     } catch (error) {
         // Fall back to the first-party cookie when local storage is unavailable.
     }
 
-    const cookieId = document.cookie.match(/(?:^|; )nc_device_id=([^;]+)/)?.[1];
-    if (cookieId) return decodeURIComponent(cookieId);
+    const cookieId = document.cookie.match(/(?:^|; )(?:novelcast_device_id|nc_device_id)=([^;]+)/)?.[1];
+    if (cookieId) {
+        const id = decodeURIComponent(cookieId);
+        try {
+            localStorage.setItem('novelcastDeviceId', id);
+        } catch (error) {}
+        document.cookie = `novelcast_device_id=${encodeURIComponent(id)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
+        return id;
+    }
 
     const newId = typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
@@ -102,11 +110,11 @@ window.getNovelcastDeviceId = function () {
               return (char === 'x' ? random : (random & 0x3) | 0x8).toString(16);
           });
     try {
-        localStorage.setItem('nc_device_id', newId);
+        localStorage.setItem('novelcastDeviceId', newId);
     } catch (error) {
         // The cookie remains the fallback device store.
     }
-    document.cookie = `nc_device_id=${encodeURIComponent(newId)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
+    document.cookie = `novelcast_device_id=${encodeURIComponent(newId)}; path=/; max-age=${60 * 60 * 24 * 365}; samesite=lax`;
     return newId;
 };
 
