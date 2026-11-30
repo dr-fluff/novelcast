@@ -1,4 +1,5 @@
 #novelcast/api/routes/pages/admin_pages.py
+import json
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -18,6 +19,7 @@ from novelcast.api.deps import (
     get_users,
 )
 from novelcast.core import setting_keys
+from novelcast.core.logging import log_buffer
 from novelcast.core.template_context import TemplateContext as ContextKey
 from novelcast.core.template_names import TemplateNames
 from novelcast.services import (
@@ -43,6 +45,28 @@ class DatabaseRelocationRequest(BaseModel):
 
 
 router = APIRouter()
+
+
+def _recent_runtime_errors(limit: int = 3) -> list[dict]:
+    """Return a compact, safe error summary for the administrator dashboard."""
+    lines, _ = log_buffer.drain()
+    errors = []
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if entry.get("level") not in {"ERROR", "CRITICAL"}:
+            continue
+        errors.append(
+            {
+                "timestamp": entry.get("timestamp", ""),
+                "message": entry.get("message", "Unknown error"),
+            }
+        )
+        if len(errors) == limit:
+            break
+    return errors
 
 
 @router.get("/admin")
@@ -72,6 +96,22 @@ def admin_dashboard(
     }
 
     health_checks = [r.as_dict() for r in health_svc.run_all(pending_syncs=pending)]
+    failing_checks = sum(check["status"] == "not_healthy" for check in health_checks)
+    warning_checks = sum(check["status"] in {"warning", "not_configured"} for check in health_checks)
+    recent_errors = _recent_runtime_errors()
+    stats["need_attention"] = failing_checks + warning_checks + len(recent_errors)
+    health_summary = {
+        "status": "not_healthy" if failing_checks else "warning" if warning_checks or recent_errors else "healthy",
+        "detail": (
+            f"{failing_checks} critical issue{'s' if failing_checks != 1 else ''} need attention"
+            if failing_checks
+            else f"{warning_checks} item{'s' if warning_checks != 1 else ''} need review"
+            if warning_checks
+            else f"{len(recent_errors)} recent error{'s' if len(recent_errors) != 1 else ''} recorded"
+            if recent_errors
+            else "All monitored services are operating normally"
+        ),
+    }
 
     return templates.TemplateResponse(
         TemplateNames.ADMIN,
@@ -81,6 +121,9 @@ def admin_dashboard(
             ContextKey.STATS: stats,
             ContextKey.HEALTH_CHECKS: health_checks,
             ContextKey.USERS: all_users,
+            "health_summary": health_summary,
+            "recent_errors": recent_errors,
+            "last_sync": library_sync.last_update_check(),
         },
     )
 

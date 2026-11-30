@@ -52,11 +52,7 @@ class StoryPipeline:
             preferred_path=preferred_path,
         )
 
-        existing_story = self.stories_repo.get_by_id(story_id) or {}
-        existing_cover_path = existing_story.get("cover_path")
-        cover_path = None
-        if not existing_cover_path:
-            cover_path = self._write_cover(base_dir, story.get("cover_image"))
+        cover_path = self.refresh_cover(story_id, base_dir, story.get("cover_image"))
 
         epub_source_path = story.get("source_file_path")
         if epub_source_path:
@@ -104,6 +100,11 @@ class StoryPipeline:
                 story.get("title"),
             )
         )
+
+        # Updated EPUBs can carry a replacement cover even when the existing
+        # chapters are unchanged. Refresh source-managed covers alongside the
+        # chapter sync; manually selected covers are left untouched.
+        self.refresh_cover(story_id, base_dir, story.get("cover_image"))
 
         epub_source_path = story.get("source_file_path")
         if epub_source_path:
@@ -434,3 +435,37 @@ class StoryPipeline:
         except Exception as e:
             logger.warning("Failed to write cover: %s", e)
             return None
+
+    def refresh_cover(self, story_id: int, base_dir: Path, cover_bytes: bytes | None) -> str | None:
+        """Replace a source-managed cover only when its image has changed.
+
+        Covers uploaded or linked by a person are deliberately not overwritten
+        by a later source update.  A source-managed cover always lives beside
+        the story as ``cover.jpg``.
+        """
+        if not cover_bytes:
+            return None
+
+        cover_path = base_dir / "cover.jpg"
+        story = self.stories_repo.get_by_id(story_id) or {}
+        current_path = story.get("cover_path")
+        if current_path:
+            try:
+                if Path(current_path).resolve() != cover_path.resolve():
+                    logger.debug("Keeping manually selected cover for story %s", story_id)
+                    return None
+            except OSError:
+                return None
+
+        try:
+            if cover_path.read_bytes() == cover_bytes:
+                return str(cover_path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("Could not read existing cover for story %s", story_id, exc_info=True)
+
+        saved_path = self._write_cover(base_dir, cover_bytes)
+        if saved_path:
+            self.stories_repo.update_cover(story_id, saved_path)
+        return saved_path

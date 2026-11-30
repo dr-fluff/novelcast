@@ -1,5 +1,6 @@
 # novelcast/services/story_download_service.py
 
+import asyncio
 import inspect
 import json
 import logging
@@ -7,6 +8,9 @@ import re
 import shutil
 import uuid
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+import httpx
 
 from novelcast.core import setting_keys
 from novelcast.utils.html import clean_html_description
@@ -255,6 +259,10 @@ class StoryDownloadService:
                 exc_info=True,
             )
         else:
+            # Royal Road can replace a cover independently of publishing a
+            # chapter.  Check it on every requested story update, including
+            # otherwise up-to-date stories.
+            self.refresh_cover(story)
             if update_check.get("up_to_date"):
                 integrity = self.pipeline.integrity_check(story_id)
                 if not integrity["ok"]:
@@ -351,6 +359,51 @@ class StoryDownloadService:
             "new_chapters": len(new_chapters),
             "chapter_numbers": new_chapters,
         }
+
+    def refresh_cover(self, story: dict) -> bool:
+        """Fetch the current Royal Road cover during a story update.
+
+        Royal Road pages are accessed through the configured Anubis shim; the
+        image itself is then downloaded from its resolved CDN URL.  Failures
+        are non-fatal so a temporary cover/CDN problem never blocks chapters.
+        """
+        story_id = story.get("id")
+        source_url = story.get("source_url")
+        if not story_id or not source_url:
+            return False
+
+        hostname = (urlparse(source_url).hostname or "").lower()
+        if hostname not in {"royalroad.com", "www.royalroad.com"}:
+            return False
+
+        async def fetch_cover() -> bytes | None:
+            from novelcast.services.scrapers.royalroad import HEADERS, scrape_fiction_detail
+
+            async with httpx.AsyncClient(headers=HEADERS, follow_redirects=True, timeout=30) as client:
+                detail = await scrape_fiction_detail(client, source_url)
+                cover_url = detail.cover_url if detail else None
+                if not cover_url:
+                    return None
+
+                response = await client.get(urljoin(source_url, cover_url))
+                response.raise_for_status()
+                return response.content
+
+        try:
+            cover_bytes = asyncio.run(fetch_cover())
+        except Exception:
+            logger.warning("Could not refresh Royal Road cover for story %s", story_id, exc_info=True)
+            return False
+
+        if not cover_bytes:
+            return False
+
+        story = self.stories_repo.get_by_id(story_id) or {}
+        local_path = story.get("local_path")
+        if not local_path:
+            return False
+
+        return bool(self.pipeline.refresh_cover(story_id, Path(local_path), cover_bytes))
 
     def refresh_metadata(self, story: dict) -> dict:
         story_id = story.get("id")

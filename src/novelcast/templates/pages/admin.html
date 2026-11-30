@@ -14,6 +14,16 @@
         </div>
 
         <!-- STAT CARDS -->
+        <section class="admin-overview admin-overview--{{ health_summary.status }}" id="adminHealthOverview" aria-live="polite">
+            <span class="admin-overview__icon" aria-hidden="true">
+                {% if health_summary.status == "healthy" %}<i class="fa-solid fa-circle-check"></i>{% else %}<i class="fa-solid fa-triangle-exclamation"></i>{% endif %}
+            </span>
+            <div>
+                <strong id="adminHealthTitle">{{ "System healthy" if health_summary.status == "healthy" else "Attention needed" }}</strong>
+                <span id="adminHealthDetail">{{ health_summary.detail }}</span>
+            </div>
+            <button class="btn-ghost btn-ghost--sm" onclick="runHealthCheck()">Refresh status</button>
+        </section>
         <div class="stat-grid">
             <div class="stat-card">
                 <span class="stat-label">Total Users</span>
@@ -42,7 +52,7 @@
         <!-- MAIN GRID -->
         <div class="admin-grid">
             <!-- SYSTEM HEALTH -->
-            <div class="panel">
+            <div class="panel system-health-panel">
                 <div class="panel__head">
                     <h2 class="panel__title">System Health</h2>
                     <button class="btn-ghost btn-ghost--sm" onclick="runHealthCheck()">Run Check</button>
@@ -65,6 +75,8 @@
                                     Not Healthy
                                 {% elif check.status == "not_configured" %}
                                     Not Configured
+                                {% elif check.status == "warning" %}
+                                    Warning
                                 {% else %}
                                     Error
                                 {% endif %}
@@ -74,8 +86,27 @@
                 </div>
             </div>
 
+            <div class="panel recent-issues-panel">
+                <div class="panel__head">
+                    <h2 class="panel__title">Recent Issues</h2>
+                    <a class="btn-ghost btn-ghost--sm" href="/admin/logs">View logs</a>
+                </div>
+                {% if recent_errors %}
+                    <div class="admin-issues">
+                        {% for error in recent_errors %}
+                            <div class="admin-issue">
+                                <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                                <div><strong>{{ error.message }}</strong><span>{{ error.timestamp }}</span></div>
+                            </div>
+                        {% endfor %}
+                    </div>
+                {% else %}
+                    <p class="admin-empty-state"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> No recent application errors.</p>
+                {% endif %}
+            </div>
+
             <!-- QUICK LINKS -->
-            <div class="panel">
+            <div class="panel quick-links-panel">
                 <div class="panel__head">
                     <h2 class="panel__title">Quick Links</h2>
                 </div>

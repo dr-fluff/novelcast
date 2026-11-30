@@ -19,6 +19,20 @@
     flex-shrink: 0;
 }
 
+.story-cover-button {
+    display: block;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    background: none;
+    cursor: zoom-in;
+}
+
+.story-cover-button:focus-visible {
+    outline: 3px solid var(--accent, #3b82f6);
+    outline-offset: 3px;
+}
+
 .story-cover {
     width: 120px;
     height: 120px;
@@ -38,6 +52,66 @@
     border: 1px solid rgba(0, 0, 0, 0.08);
     color: #94a3b8;
     font-size: 2.5rem;
+}
+
+.cover-lightbox[hidden] {
+    display: none;
+}
+
+.cover-lightbox {
+    position: fixed;
+    z-index: 1000;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 1.5rem;
+}
+
+.cover-lightbox-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgb(0 0 0 / 78%);
+}
+
+.cover-lightbox-dialog {
+    position: relative;
+    z-index: 1;
+    max-width: min(90vw, 720px);
+    max-height: 90vh;
+}
+
+.cover-lightbox-dialog img {
+    display: block;
+    max-width: 100%;
+    max-height: 90vh;
+    border-radius: 12px;
+    box-shadow: 0 18px 60px rgb(0 0 0 / 45%);
+}
+
+.cover-lightbox-close {
+    position: absolute;
+    z-index: 1;
+    top: 0.5rem;
+    right: 0.5rem;
+    display: grid;
+    width: 2.25rem;
+    height: 2.25rem;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: rgb(0 0 0 / 70%);
+    color: #fff;
+    cursor: pointer;
+    font-size: 1rem;
+}
+
+.cover-lightbox-close:hover,
+.cover-lightbox-close:focus-visible {
+    background: rgb(0 0 0 / 92%);
+}
+
+body.cover-lightbox-open {
+    overflow: hidden;
 }
 
 /* ── Info ─────────────────────────────────────────────────────────────── */

@@ -219,6 +219,18 @@ class LibrarySyncService:
         finally:
             self._lock.release()
 
+    def refresh_covers(self, story_ids=None) -> int:
+        """Refresh source covers after a no-chapter-change sync pass."""
+        refreshed = 0
+        for story in self._filter_stories(story_ids):
+            if not story.get("source_url"):
+                continue
+            try:
+                refreshed += int(bool(self.download.refresh_cover(story)))
+            except Exception:
+                logger.warning("Failed to refresh cover for story id=%s", story.get("id"), exc_info=True)
+        return refreshed
+
     def pending_count(self) -> int:
         return int(self._last_update_check.get("stories_with_updates", 0) or 0)
 

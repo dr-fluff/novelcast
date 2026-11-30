@@ -21,7 +21,7 @@ window.runHealthCheck = async function runHealthCheck() {
     }
 
     try {
-        const res = await fetch('/admin/health');
+        const res = await fetch('/api/admin/health');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         renderHealthChecks(await res.json());
     } catch (err) {
@@ -52,6 +52,20 @@ function renderHealthChecks(checks) {
   `
         )
         .join('');
+
+    const hasCritical = checks.some((check) => check.status === 'not_healthy');
+    const hasWarning = checks.some((check) => check.status === 'warning' || check.status === 'not_configured');
+    const status = hasCritical ? 'not_healthy' : hasWarning ? 'warning' : 'healthy';
+    const overview = document.getElementById('adminHealthOverview');
+    const title = document.getElementById('adminHealthTitle');
+    const detail = document.getElementById('adminHealthDetail');
+    if (overview) overview.className = `admin-overview admin-overview--${status}`;
+    if (title) title.textContent = status === 'healthy' ? 'System healthy' : 'Attention needed';
+    if (detail) {
+        detail.textContent = status === 'healthy'
+            ? 'All monitored services are operating normally'
+            : `${checks.filter((check) => check.status !== 'healthy').length} health check(s) need review`;
+    }
 }
 
 // ── Check for story updates ───────────────────────────────────────────────────

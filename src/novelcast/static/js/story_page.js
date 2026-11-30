@@ -14,6 +14,39 @@ function getNovelcastDeviceId() {
 
 const novelcastDeviceId = getNovelcastDeviceId();
 
+// ── Cover lightbox ──────────────────────────────────────────────────────
+
+(() => {
+    const trigger = document.querySelector('.story-cover-button');
+    const lightbox = document.getElementById('coverLightbox');
+    if (!trigger || !lightbox) return;
+
+    const closeButton = lightbox.querySelector('.cover-lightbox-close');
+    let previousFocus = null;
+
+    const close = () => {
+        lightbox.hidden = true;
+        lightbox.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('cover-lightbox-open');
+        previousFocus?.focus();
+    };
+
+    const open = () => {
+        previousFocus = document.activeElement;
+        lightbox.hidden = false;
+        lightbox.setAttribute('aria-hidden', 'false');
+        document.body.classList.add('cover-lightbox-open');
+        closeButton?.focus();
+    };
+
+    trigger.addEventListener('click', open);
+    closeButton?.addEventListener('click', close);
+    lightbox.querySelector('.cover-lightbox-backdrop')?.addEventListener('click', close);
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !lightbox.hidden) close();
+    });
+})();
+
 function saveDevicePreference(name, value) {
     fetch('/api/user-preferences', {
         method: 'POST',

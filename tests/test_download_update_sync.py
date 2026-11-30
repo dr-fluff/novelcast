@@ -329,3 +329,19 @@ class TestAutoSyncWorker(unittest.IsolatedAsyncioTestCase):
 
         ctx.library_sync.check_updates.assert_called_once_with([1])
         ctx.library_sync.update_all.assert_called_once_with([1])
+
+    async def test_run_auto_check_refreshes_covers_without_pending_chapters(self):
+        ctx = MagicMock()
+        ctx.library_sync = MagicMock()
+        ctx.stories = MagicMock()
+
+        ctx.library_sync.auto_sync_enabled.return_value = True
+        ctx.stories.get_all_stories.return_value = [
+            {"id": 1, "auto_update": True, "source_url": "https://www.royalroad.com/fiction/1"},
+        ]
+        ctx.library_sync.check_updates.return_value = {"pending_chapters": 0}
+
+        await _run_auto_check(ctx)
+
+        ctx.library_sync.refresh_covers.assert_called_once_with([1])
+        ctx.library_sync.update_all.assert_not_called()

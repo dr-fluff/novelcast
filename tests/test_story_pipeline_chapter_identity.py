@@ -95,6 +95,9 @@ class FakeStoriesRepository:
     def update_chapter_stats(self, *args):
         pass
 
+    def update_cover(self, story_id, cover_path):
+        self.cover_path = cover_path
+
 
 class FakeAppendChaptersRepository(FakeChaptersRepository):
     def get_chapter_numbers(self, story_id):
@@ -210,3 +213,26 @@ def test_append_stats_ignore_downloaded_legacy_chapters():
     pipeline._update_append_stats(1, list(range(1, 199)))
 
     assert stories_repo.stats[3] == 198
+
+
+def test_append_refreshes_a_changed_source_cover(tmp_path):
+    stories_repo = FakeStoriesRepository(tmp_path)
+    chapters_repo = FakeAppendChaptersRepository()
+    pipeline = StoryPipeline(
+        stories_repo=stories_repo,
+        chapters_repo=chapters_repo,
+        file_utils=FakeFileUtils(),
+    )
+
+    pipeline.append_new_chapters(
+        story_id=1,
+        story={
+            "author": "Test Author",
+            "title": "Test Story",
+            "cover_image": b"new cover bytes",
+            "chapters": [],
+        },
+    )
+
+    assert (tmp_path / "cover.jpg").read_bytes() == b"new cover bytes"
+    assert stories_repo.cover_path == str(tmp_path / "cover.jpg")

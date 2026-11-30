@@ -5,20 +5,32 @@ import uuid
 logger = logging.getLogger(__name__)
 
 
+async def _sleep_with_heartbeat(ctx, seconds: float) -> None:
+    """Keep the health signal current while the worker waits for its schedule."""
+    remaining = max(0.0, seconds)
+    while remaining > 0:
+        ctx.health_check.mark_worker_ping()
+        interval = min(60.0, remaining)
+        await asyncio.sleep(interval)
+        remaining -= interval
+
+
 async def auto_sync_worker(ctx):
     logger.info("Auto-sync worker started")
 
     try:
+        ctx.health_check.mark_worker_ping()
         if ctx.library_sync.update_on_startup_enabled():
             await _run_auto_check(ctx)
 
         while True:
+            ctx.health_check.mark_worker_ping()
             if not ctx.library_sync.auto_sync_enabled():
-                await asyncio.sleep(60)
+                await _sleep_with_heartbeat(ctx, 60)
                 continue
 
             delay = ctx.library_sync.next_check_delay_seconds()
-            await asyncio.sleep(delay)
+            await _sleep_with_heartbeat(ctx, delay)
 
             await _run_auto_check(ctx)
 
@@ -51,6 +63,9 @@ async def _run_auto_check(ctx):
 
         if result.get("pending_chapters", 0) > 0:
             await asyncio.to_thread(sync_svc.update_all, auto_stories)
+        else:
+            # A Royal Road cover can change without a chapter update.
+            await asyncio.to_thread(sync_svc.refresh_covers, auto_stories)
 
     except Exception:
         logger.exception("Auto-sync check failed", extra={"job_id": job_id})

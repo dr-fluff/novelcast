@@ -323,6 +323,24 @@ ADMIN DASHBOARD
 ============================================================ */
 
 /* ── Stat grid ────────────────────────────────────────────── */
+.admin-overview {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    margin-bottom: 1rem;
+    padding: 1rem 1.25rem;
+    border: 1px solid;
+    border-radius: 12px;
+}
+
+.admin-overview__icon { font-size: 1.4rem; }
+.admin-overview > div { display: flex; flex: 1; flex-direction: column; gap: 0.15rem; }
+.admin-overview strong { font-size: 0.95rem; }
+.admin-overview span:not(.admin-overview__icon) { font-size: 0.82rem; }
+.admin-overview--healthy { color: #166534; background: #f0fdf4; border-color: #bbf7d0; }
+.admin-overview--warning { color: #92400e; background: #fffbeb; border-color: #fde68a; }
+.admin-overview--not_healthy { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
+
 .stat-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -372,6 +390,10 @@ ADMIN DASHBOARD
     grid-template-columns: 1fr 1fr;
     gap: 1.25rem;
 }
+
+.system-health-panel { grid-column: 1; grid-row: 1; }
+.recent-issues-panel { grid-column: 1; grid-row: 2; }
+.quick-links-panel { grid-column: 2; grid-row: 1; }
 
 /* ── Panel ────────────────────────────────────────────────── */
 .panel {
@@ -441,10 +463,20 @@ ADMIN DASHBOARD
     background: #f3f4f6;
     color: #6b7280;
 }
+.health-badge--warning { background: #fef3c7; color: #92400e; }
+.health-badge--not_healthy { background: #fee2e2; color: #b91c1c; }
 .health-badge--error {
     background: #fee2e2;
     color: #b91c1c;
 }
+
+.admin-issues { padding: 0.25rem 0; }
+.admin-issue { display: flex; gap: 0.7rem; padding: 0.8rem 1.4rem; border-bottom: 1px solid var(--border, #f3f3f3); color: #b91c1c; }
+.admin-issue:last-child { border-bottom: 0; }
+.admin-issue > div { display: flex; min-width: 0; flex-direction: column; gap: 0.2rem; }
+.admin-issue strong { color: var(--text, #111); font-size: 0.82rem; font-weight: 500; overflow-wrap: anywhere; }
+.admin-issue span { color: var(--text-muted, #9ca3af); font-size: 0.72rem; }
+.admin-empty-state { margin: 0; padding: 1.2rem 1.4rem; color: #15803d; font-size: 0.85rem; }
 
 /* ── Quick links ──────────────────────────────────────────── */
 .quicklinks {
@@ -479,6 +511,12 @@ ADMIN DASHBOARD
     }
     .admin-grid {
         grid-template-columns: 1fr;
+    }
+    .system-health-panel,
+    .recent-issues-panel,
+    .quick-links-panel {
+        grid-column: auto;
+        grid-row: auto;
     }
     .field-card {
         grid-template-columns: 1fr;

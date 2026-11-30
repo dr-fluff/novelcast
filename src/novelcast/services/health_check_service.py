@@ -44,6 +44,10 @@ class HealthCheckService:
         self._stories_dir = stories_dir
         self._worker_last_ping_ts = worker_last_ping_ts
 
+    def mark_worker_ping(self) -> None:
+        """Record that the background sync worker is alive."""
+        self._worker_last_ping_ts = time.time()
+
     # ── Individual checks ───────────────────────────────────────────────────
 
     def check_database(self) -> HealthResult:
