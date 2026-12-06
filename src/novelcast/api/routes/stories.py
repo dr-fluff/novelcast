@@ -1,73 +1,40 @@
 # novelcast/api/routes/stories.py
 
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import httpx
-from bs4 import BeautifulSoup
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from novelcast.api.deps import get_stories
 from novelcast.services import StoryService
+from novelcast.services.author_profile_service import (
+    fetch_author_profile as scrape_author_profile,
+)
+from novelcast.services.author_profile_service import (
+    merge_author_profile,
+)
+from novelcast.services.scrapers.exceptions import ScraperUnavailableError
 
 from .utils import require_admin
 
 router = APIRouter(tags=["stories"])
 
-_SOURCE_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; NovelCast/1.0)"}
+def _profile_source_url(author: dict, requested_url: str | None) -> str | None:
+    if requested_url:
+        return requested_url
 
-
-def _first_image(soup: BeautifulSoup, selectors: list[str]) -> str | None:
-    for selector in selectors:
-        element = soup.select_one(selector)
-        if element:
-            value = element.get("content") or element.get("src")
-            if value:
-                return value
-    return None
-
-
-def _find_author_picture(source_url: str) -> str | None:
-    parsed = urlparse(source_url)
-    hostname = (parsed.hostname or "").lower()
-    if hostname not in {"royalroad.com", "www.royalroad.com", "patreon.com", "www.patreon.com"}:
-        return None
-
-    with httpx.Client(timeout=15, follow_redirects=True, headers=_SOURCE_HEADERS) as client:
-        response = client.get(source_url)
-        response.raise_for_status()
-        soup = BeautifulSoup(response.text, "html.parser")
-
-        if hostname.endswith("royalroad.com"):
-            profile = soup.select_one("a[href*='/profile/']")
-            if profile and profile.get("href"):
-                profile_response = client.get(urljoin(source_url, profile["href"]))
-                profile_response.raise_for_status()
-                soup = BeautifulSoup(profile_response.text, "html.parser")
-            image = _first_image(
-                soup,
-                [
-                    ".profile-avatar img",
-                    ".profile-image img",
-                    "img[alt*='avatar' i]",
-                    "img[src*='profile' i]",
-                    "meta[property='og:image']",
-                ],
-            )
-        else:
-            image = _first_image(
-                soup,
-                [
-                    "img.avatar-image",
-                    ".avatar-image img",
-                    "img[class*='avatar-image']",
-                    "meta[property='og:image']",
-                    "meta[name='twitter:image']",
-                    "img[alt*='profile' i]",
-                ],
-            )
-
-    return urljoin(source_url, image) if image else None
+    profile_link = next(
+        (
+            link.get("url")
+            for link in author.get("links", [])
+            if link.get("label") == "Royal Road profile"
+            and "/profile/" in urlparse(link.get("url", "")).path
+        ),
+        None,
+    )
+    story_urls = [story.get("source_url") for story in author.get("stories", [])]
+    return profile_link or next((url for url in story_urls if url), None)
 
 
 # ── schemas ────────────────────────────────────────────────────────────────
@@ -199,8 +166,8 @@ def get_author_detail(
     return {"author": author}
 
 
-@router.post("/authors/{author_id}/picture/fetch")
-def fetch_author_picture(
+@router.post("/authors/{author_id}/profile/fetch")
+async def fetch_author_profile(
     author_id: int,
     body: AuthorPictureFetch,
     stories: StoryService = Depends(get_stories),
@@ -209,23 +176,56 @@ def fetch_author_picture(
     if not author:
         raise HTTPException(status_code=404, detail="Author not found")
 
-    source_url = body.source_url
-    if not source_url:
-        source_urls = [story.get("source_url") for story in author.get("stories", [])]
-        source_url = next((url for url in source_urls if url), None)
+    source_url = _profile_source_url(author, body.source_url)
     if not source_url:
         raise HTTPException(status_code=400, detail="No source story is available for this author")
 
     try:
-        picture_url = _find_author_picture(source_url)
-    except httpx.HTTPError as e:
-        raise HTTPException(status_code=502, detail=f"Could not fetch author picture: {e}") from e
+        profile = await scrape_author_profile(source_url, author.get("name"))
+    except (httpx.HTTPError, ScraperUnavailableError) as e:
+        raise HTTPException(status_code=502, detail=f"Could not fetch author profile: {e}") from e
 
-    if not picture_url:
-        raise HTTPException(status_code=404, detail="No author picture was found at the source")
+    if not any((profile["name"], profile["bio"], profile["picture_url"], profile["links"])):
+        raise HTTPException(status_code=404, detail="No author profile information was found at the source")
 
-    updated = stories.set_author_picture(author_id, picture_url)
-    return {"status": "ok", "author": updated, "picture_url": picture_url}
+    return {"status": "ok", "profile": profile}
+
+
+@router.post("/authors/{author_id}/profile/import")
+async def import_author_profile(
+    author_id: int,
+    body: AuthorPictureFetch,
+    stories: StoryService = Depends(get_stories),
+):
+    author = stories.get_author(author_id)
+    if not author:
+        raise HTTPException(status_code=404, detail="Author not found")
+
+    source_url = _profile_source_url(author, body.source_url)
+    if not source_url:
+        raise HTTPException(status_code=400, detail="No source story is available for this author")
+
+    try:
+        profile = await scrape_author_profile(source_url, author.get("name"))
+    except (httpx.HTTPError, ScraperUnavailableError) as e:
+        raise HTTPException(status_code=502, detail=f"Could not fetch author profile: {e}") from e
+
+    if not any((profile["name"], profile["bio"], profile["picture_url"], profile["links"])):
+        raise HTTPException(status_code=404, detail="No author profile information was found at the source")
+
+    update = merge_author_profile(author, profile)
+    updated = stories.update_author(
+        author_id,
+        name=update["name"],
+        bio=update["bio"],
+        picture_path=update["picture_path"],
+        links=update["links"],
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Author not found")
+    if "conflict" in updated:
+        raise HTTPException(status_code=409, detail={"conflict": updated["conflict"]})
+    return {"status": "ok", "author": updated, "imported": profile}
 
 
 @router.patch("/authors/{author_id}")
@@ -250,6 +250,26 @@ def update_author_detail(
     if "conflict" in updated:
         raise HTTPException(status_code=409, detail={"conflict": updated["conflict"]})
     return {"status": "ok", "author": updated}
+
+
+@router.delete("/authors/{author_id}")
+def delete_author(
+    author_id: int,
+    stories: StoryService = Depends(get_stories),
+    current_user: dict = Depends(require_admin),
+):
+    if not current_user or not current_user.get("is_root"):
+        raise HTTPException(status_code=403, detail="Admins only")
+    if not stories.get_author(author_id):
+        raise HTTPException(status_code=404, detail="Author not found")
+    try:
+        if not stories.delete_author(author_id):
+            raise HTTPException(status_code=404, detail="Author not found")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    return {"status": "ok"}
 
 
 @router.post("/authors/{author_id}/merge")

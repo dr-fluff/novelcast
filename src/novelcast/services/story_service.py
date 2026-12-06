@@ -353,6 +353,11 @@ class StoryService:
             self.author_repo.set_links(author_id, links)
         return updated
 
+    def delete_author(self, author_id: int) -> bool:
+        if not self.author_repo:
+            return False
+        return self.author_repo.delete(author_id)
+
     def merge_authors(self, primary_id: int, duplicate_ids: list[int]) -> dict | None:
         if not self.author_repo:
             return None

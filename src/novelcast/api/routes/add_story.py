@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import logging
+import time
 import uuid
 from urllib.parse import parse_qs, urlparse
 
@@ -13,6 +14,7 @@ from novelcast.api.deps import get_download, get_patreon_engine, get_stories_ser
 from novelcast.api.ws.notifications import manager
 from novelcast.engine.engine_patreon import PatreonEngine
 from novelcast.services import StoryDownloadService, StoryService
+from novelcast.services.author_profile_service import fetch_author_profile, merge_author_profile
 
 router = APIRouter(tags=["stories"])
 logger = logging.getLogger(__name__)
@@ -269,4 +271,69 @@ async def _download_story(
             genres=body.genres,
             tags=body.tags,
             auto_update=body.auto_update,
+        )
+
+        source_host = (urlparse(body.url).hostname or "").lower()
+        if source_host in {"www.royalroad.com", "royalroad.com", "www.patreon.com", "patreon.com"}:
+            await _auto_fetch_new_author_profile(job, story_id, body.url, stories)
+
+
+async def _auto_fetch_new_author_profile(job, story_id: int, source_url: str, stories: StoryService):
+    authors = stories.get_story_authors(story_id)
+    if len(authors) != 1:
+        return
+
+    author = authors[0]
+    source_host = (urlparse(source_url).hostname or "").lower()
+    if source_host in {"royalroad.com", "www.royalroad.com"}:
+        has_profile_link = any(
+            (urlparse(link.get("url") or "").hostname or "").lower() in {"royalroad.com", "www.royalroad.com"}
+            and urlparse(link.get("url") or "").path.lower().startswith("/profile/")
+            for link in author.get("links", [])
+        )
+    else:
+        has_profile_link = any(
+            link.get("label") == "Patreon profile"
+            and (urlparse(link.get("url") or "").hostname or "").lower() in {"patreon.com", "www.patreon.com"}
+            for link in author.get("links", [])
+        )
+    if has_profile_link:
+        return
+
+    await job.update(f"Fetching profile information for {author['name']}…", progress=95)
+    try:
+        fetch_task = asyncio.create_task(fetch_author_profile(source_url, author["name"]))
+        started_at = time.monotonic()
+        while True:
+            try:
+                profile = await asyncio.wait_for(asyncio.shield(fetch_task), timeout=10)
+                break
+            except TimeoutError:
+                seconds = int(time.monotonic() - started_at)
+                await job.update(
+                    f"Still fetching profile information for {author['name']}… {seconds}s elapsed.",
+                    progress=95,
+                )
+
+        if not any((profile["bio"], profile["picture_url"], profile["links"])):
+            await job.update(f"Added story; no profile information was available for {author['name']}.", progress=100)
+            return
+
+        update = merge_author_profile(author, profile)
+        updated = stories.update_author(
+            author["id"],
+            name=update["name"],
+            bio=update["bio"],
+            picture_path=update["picture_path"],
+            links=update["links"],
+        )
+        if not updated or "conflict" in updated:
+            raise RuntimeError(f"Could not save fetched profile for {author['name']}")
+
+        await job.update(f"Added story and fetched profile information for {author['name']}.", progress=100)
+    except Exception as exc:
+        logger.exception("Automatic author profile fetch failed for story %s", story_id)
+        await job.update(
+            f"Story added; profile fetch failed for {author['name']}: {exc}",
+            progress=100,
         )

@@ -6,8 +6,8 @@ import os
 import httpx
 from bs4 import BeautifulSoup
 
-from .exceptions import ScraperUnavailableError
 from .base import ScrapedResult
+from .exceptions import ScraperUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -18,10 +18,10 @@ HEADERS = {
 # Royal Road sits behind Anubis, which blocks plain HTTP clients. Pages are
 # fetched through the local FlareSolverr-compatible shim (anubis_shim.py).
 SHIM_URL = os.environ.get("NOVELCAST_ANUBIS_SHIM_URL", "http://127.0.0.1:8192/v1")
-SHIM_TIMEOUT_MS = 60000
+SHIM_TIMEOUT_MS = 180000
 
 
-async def _fetch_html(client: httpx.AsyncClient, url: str) -> str:
+async def fetch_royalroad_html(client: httpx.AsyncClient, url: str) -> str:
     """Fetch RoyalRoad HTML through the required Anubis shim.
 
     Never fall back to direct requests: a challenge page could otherwise
@@ -67,7 +67,7 @@ async def _fetch_html(client: httpx.AsyncClient, url: str) -> str:
 
 
 async def scrape_fiction_search(client: httpx.AsyncClient, url: str) -> list[ScrapedResult]:
-    html = await _fetch_html(client, url)
+    html = await fetch_royalroad_html(client, url)
     soup = BeautifulSoup(html, "html.parser")
     results = []
 
@@ -97,7 +97,7 @@ async def scrape_fiction_search(client: httpx.AsyncClient, url: str) -> list[Scr
 
 
 async def scrape_author_search(client: httpx.AsyncClient, url: str) -> list[ScrapedResult]:
-    html = await _fetch_html(client, url)
+    html = await fetch_royalroad_html(client, url)
     soup = BeautifulSoup(html, "html.parser")
     results = []
 
@@ -128,7 +128,7 @@ async def scrape_author_search(client: httpx.AsyncClient, url: str) -> list[Scra
 
 async def scrape_fiction_detail(client: httpx.AsyncClient, url: str) -> ScrapedResult | None:
     """Scrape a single fiction page for cover, title, author, description."""
-    html = await _fetch_html(client, url)
+    html = await fetch_royalroad_html(client, url)
     soup = BeautifulSoup(html, "html.parser")
 
     title_el = soup.select_one(".fiction-title, h1.font-white")
@@ -151,7 +151,7 @@ async def scrape_fiction_detail(client: httpx.AsyncClient, url: str) -> ScrapedR
 
 
 async def scrape_author_detail(client: httpx.AsyncClient, url: str):
-    html = await _fetch_html(client, url)
+    html = await fetch_royalroad_html(client, url)
     soup = BeautifulSoup(html, "html.parser")
 
     results = []

@@ -541,9 +541,13 @@ const UnifiedPanel = (() => {
         name: 'metadata',
         storyId: null,
         authorId: null,
+        originalAuthorName: '',
 
         open(panelId, storyId) {
             this.storyId = storyId;
+            this.authorId = null;
+            this.originalAuthorName = '';
+            setVal('metaAuthorName', panelId, '');
             setState(panelId, { panelType: 'metadata' });
             setStatus(panelId, '', '');
             setOpen(panelId, true);
@@ -595,6 +599,7 @@ const UnifiedPanel = (() => {
                     if (authors.length > 0) {
                         const a = authors[0];
                         this.authorId = a.id;
+                        this.originalAuthorName = a.name || '';
                         setVal('metaAuthorName', panelId, a.name || '');
                     }
                 }
@@ -652,6 +657,14 @@ const UnifiedPanel = (() => {
                     throw new Error(getApiErrorMessage(result, 'Failed to save'));
                 }
 
+                const normalizeName = (name) => name.trim().replace(/[_\s]+/g, ' ').toLowerCase();
+                const isNewAuthor =
+                    !this.authorId || normalizeName(authorName) !== normalizeName(this.originalAuthorName);
+                if (isNewAuthor && authorName && sourceUrl && !/[;,]/.test(authorName)) {
+                    await this.fetchNewAuthorProfile(panelId, authorName, sourceUrl);
+                    return;
+                }
+
                 setStatus(panelId, 'Saved!', 'success');
                 // Reload so server-rendered fields (title, description, meta
                 // grid, etc.) reflect what was just saved.
@@ -664,6 +677,57 @@ const UnifiedPanel = (() => {
                 setStatus(panelId, e.message, 'error');
             } finally {
                 if (saveBtn) saveBtn.disabled = false;
+            }
+        },
+
+        async fetchNewAuthorProfile(panelId, authorName, sourceUrl) {
+            const startedAt = Date.now();
+            setStatus(panelId, 'Story saved. Fetching the new author profile…', '');
+            const progressTimer = window.setInterval(() => {
+                const seconds = Math.floor((Date.now() - startedAt) / 1000);
+                setStatus(
+                    panelId,
+                    `Story saved. Still fetching the author profile… ${seconds}s elapsed.`,
+                    '',
+                );
+            }, 5000);
+
+            try {
+                const authorsResult = await fetchJSON(`/api/stories/${this.storyId}/authors`);
+                if (!authorsResult.ok) {
+                    throw new Error(getApiErrorMessage(authorsResult, 'Could not load the new author'));
+                }
+
+                const normalizeName = (name) => name.trim().replace(/[_\s]+/g, ' ').toLowerCase();
+                const author = (authorsResult.data.authors || []).find(
+                    (item) => normalizeName(item.name || '') === normalizeName(authorName),
+                );
+                if (!author) {
+                    throw new Error('Could not find the new author after saving the story');
+                }
+
+                const importResult = await fetchJSON(`/api/stories/authors/${author.id}/profile/import`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ source_url: sourceUrl }),
+                });
+                if (!importResult.ok) {
+                    throw new Error(getApiErrorMessage(importResult, 'Could not fetch the author profile'));
+                }
+
+                setStatus(panelId, `Story saved and profile info imported for ${author.name}.`, 'success');
+            } catch (error) {
+                setStatus(
+                    panelId,
+                    `Story saved, but automatic profile fetch failed: ${error.message}`,
+                    'error',
+                );
+            } finally {
+                window.clearInterval(progressTimer);
+                window.setTimeout(() => {
+                    this.close(panelId);
+                    window.location.reload();
+                }, 1800);
             }
         },
 
@@ -889,6 +953,8 @@ const UnifiedPanel = (() => {
             this.storyId = storyId || null;
             this.authorId = authorId || null;
             this._pendingPayload = null;
+            const deleteBtn = $(`authorDeleteBtn-${panelId}`);
+            if (deleteBtn) deleteBtn.style.display = this.authorId ? '' : 'none';
             setState(panelId, { panelType: 'author' });
             setStatus(panelId, '', '');
             this.clearConflictPrompt(panelId);
@@ -957,32 +1023,103 @@ const UnifiedPanel = (() => {
             } catch (_) {}
         },
 
-        async fetchPicture(panelId) {
+        async fetchProfile(panelId) {
             const authorId = this.authorId;
             if (!authorId) {
-                setStatus(panelId, 'Save the author before fetching a picture.', 'error');
+                setStatus(panelId, 'Save the author before fetching profile info.', 'error');
                 return;
             }
 
-            setStatus(panelId, 'Fetching author picture…', '');
+            const fetchButton = $(`authorFetchProfileBtn-${panelId}`);
+            if (fetchButton?.disabled) return;
+            if (fetchButton) fetchButton.disabled = true;
+
+            const sourceUrl = getVal('authorSourceUrl', panelId);
+            const sourceName = sourceUrl.includes('royalroad.com') ? 'Royal Road' : 'source';
+            const startedAt = Date.now();
+            setStatus(panelId, `Contacting ${sourceName}…`, '');
+            const progressTimer = window.setInterval(() => {
+                const seconds = Math.floor((Date.now() - startedAt) / 1000);
+                const hint =
+                    seconds >= 15
+                        ? " Royal Road's security check can take up to three minutes."
+                        : '';
+                setStatus(panelId, `Still waiting for ${sourceName}… ${seconds}s elapsed.${hint}`, '');
+            }, 5000);
+
             try {
-                const result = await fetchJSON(`/api/stories/authors/${authorId}/picture/fetch`, {
+                const result = await fetchJSON(`/api/stories/authors/${authorId}/profile/fetch`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ source_url: getVal('authorSourceUrl', panelId) || null }),
+                    body: JSON.stringify({ source_url: sourceUrl || null }),
                 });
-                if (!result.ok) throw new Error(getApiErrorMessage(result, 'Could not fetch author picture'));
+                if (!result.ok) throw new Error(getApiErrorMessage(result, 'Could not fetch author profile'));
 
-                const pictureUrl = result.data.picture_url || '';
-                setVal('authorPicturePath', panelId, pictureUrl);
-                const preview = $(`authorCoverPreview-${panelId}`);
-                if (preview) {
-                    preview.innerHTML = `<img src="${pictureUrl}" alt="Author picture" />`;
-                    preview.classList.add('has-image');
+                const profile = result.data.profile || {};
+                const found = [];
+                let pictureStatus = '';
+                if (profile.name && !getVal('authorName', panelId)) {
+                    setVal('authorName', panelId, profile.name);
+                    found.push('name');
                 }
-                setStatus(panelId, 'Picture found. Save to keep it.', 'success');
+                if (profile.bio && !getVal('authorBio', panelId)) {
+                    setVal('authorBio', panelId, profile.bio);
+                    found.push('biography');
+                }
+                const currentPicture = getVal('authorPicturePath', panelId);
+                if (!profile.picture_url) {
+                    pictureStatus = 'No author picture was found on the profile.';
+                } else if (currentPicture === profile.picture_url) {
+                    pictureStatus = 'The profile picture is already set.';
+                } else if (
+                    !currentPicture ||
+                    confirm('Replace the current author picture with the fetched profile picture?')
+                ) {
+                    setVal('authorPicturePath', panelId, profile.picture_url);
+                    const preview = $(`authorCoverPreview-${panelId}`);
+                    if (preview) {
+                        const image = document.createElement('img');
+                        image.src = profile.picture_url;
+                        image.alt = 'Author picture';
+                        preview.replaceChildren(image);
+                        preview.classList.add('has-image');
+                    }
+                    found.push('picture');
+                    pictureStatus = 'Review and Save to keep it.';
+                } else {
+                    pictureStatus = 'The existing picture was kept.';
+                }
+
+                const linksWrap = $(`authorLinksWrap-${panelId}`);
+                if (linksWrap) {
+                    const existingUrls = new Set(
+                        [...linksWrap.querySelectorAll('.author-link-url')]
+                            .map((input) => input.value.trim())
+                            .filter(Boolean),
+                    );
+                    (profile.links || []).forEach((link) => {
+                        if (!link.url || existingUrls.has(link.url)) return;
+                        linksWrap.querySelector('.author-links-empty')?.remove();
+                        linksWrap.appendChild(createAuthorLinkRow(link.label || '', link.url));
+                        existingUrls.add(link.url);
+                        found.push('link');
+                    });
+                }
+
+                const linkCount = found.filter((item) => item === 'link').length;
+                const summary = [
+                    ...found.filter((item) => item !== 'link'),
+                    ...(linkCount ? [`${linkCount} link${linkCount === 1 ? '' : 's'}`] : []),
+                ];
+                const message = summary.length
+                    ? `Found profile info: ${summary.join(', ')}. ${pictureStatus}`
+                    : `No new profile fields were added. ${pictureStatus}`;
+                setStatus(panelId, message, profile.picture_url || summary.length ? 'success' : 'error');
             } catch (e) {
-                setStatus(panelId, e.message, 'error');
+                setStatus(panelId, `Profile fetch failed: ${e.message}`, 'error');
+            } finally {
+                window.clearInterval(progressTimer);
+                if (fetchButton) fetchButton.disabled = false;
             }
         },
 
@@ -1057,6 +1194,43 @@ const UnifiedPanel = (() => {
                 setStatus(panelId, e.message, 'error');
             } finally {
                 if (saveBtn) saveBtn.disabled = false;
+            }
+        },
+
+        async delete(panelId) {
+            if (!this.authorId) return;
+            const name = getVal('authorName', panelId) || 'this author';
+            if (
+                !confirm(
+                    `Delete "${name}"? This removes the author and their profile links from NovelCast, but does not delete any stories.`,
+                )
+            ) {
+                return;
+            }
+
+            const deleteBtn = $(`authorDeleteBtn-${panelId}`);
+            if (deleteBtn) deleteBtn.disabled = true;
+            setStatus(panelId, 'Deleting author…', '');
+            try {
+                const result = await fetchJSON(`/api/stories/authors/${this.authorId}`, {
+                    method: 'DELETE',
+                });
+                if (!result.ok) {
+                    throw new Error(getApiErrorMessage(result, 'Failed to delete author'));
+                }
+
+                setStatus(panelId, 'Author deleted.', 'success');
+                window.setTimeout(() => {
+                    this.close(panelId);
+                    if (this.storyId) {
+                        window.location.reload();
+                    } else {
+                        window.location.href = '/authors';
+                    }
+                }, 500);
+            } catch (error) {
+                setStatus(panelId, error.message, 'error');
+                if (deleteBtn) deleteBtn.disabled = false;
             }
         },
 
@@ -1266,8 +1440,8 @@ const UnifiedPanel = (() => {
             addAuthorLinkRow(panelId);
         },
 
-        fetchAuthorPicture(panelId) {
-            handlers.author?.fetchPicture(panelId);
+        fetchAuthorProfile(panelId) {
+            handlers.author?.fetchProfile(panelId);
         },
     };
 })();

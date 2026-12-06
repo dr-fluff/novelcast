@@ -169,6 +169,14 @@ class AuthorRepository(BaseRepository):
             db.flush()
             return _author_to_dict(author)
 
+    def delete(self, author_id: int) -> bool:
+        with self.session() as db:
+            author = db.get(Author, author_id)
+            if not author:
+                return False
+            db.delete(author)
+            return True
+
     def merge(self, primary_id: int, duplicate_ids: list[int]) -> dict | None:
         """
         Fold one or more duplicate authors into `primary_id`:

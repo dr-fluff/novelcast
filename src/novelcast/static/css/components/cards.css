@@ -1,6 +1,7 @@
 /* novelcast/static/css/components/cards.css */
 
 .card {
+    position: relative;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -16,9 +17,20 @@
         box-shadow 0.2s ease;
 }
 
+.card-story-link {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+}
+
+.card-story-link:focus-visible {
+    outline: 3px solid var(--accent, #3b82f6);
+    outline-offset: 3px;
+}
+
 .card-meta a {
     position: relative;
-    z-index: 1;
+    z-index: 2;
     color: inherit;
     text-decoration: underline;
 }

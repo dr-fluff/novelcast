@@ -316,10 +316,11 @@
                 <button
                     type="button"
                     class="btn btn-outline"
-                    onclick="UnifiedPanel.fetchAuthorPicture('authorPanel')"
+                    id="authorFetchProfileBtn-authorPanel"
+                    onclick="UnifiedPanel.fetchAuthorProfile('authorPanel')"
                     style="margin-top: 0.5rem"
                 >
-                    <i class="fa-solid fa-cloud-arrow-down"></i> Fetch from source
+                    <i class="fa-solid fa-cloud-arrow-down"></i> Fetch profile info
                 </button>
             </div>
         </div>
@@ -364,6 +365,14 @@
     <div class="unified-panel-footer">
         <span class="unified-panel-status" id="status-authorPanel"></span>
         <div class="unified-panel-actions">
+            <button
+                class="btn btn-outline btn-danger"
+                id="authorDeleteBtn-authorPanel"
+                onclick="UnifiedPanel.handleAction('authorPanel', 'delete')"
+                style="display: none"
+            >
+                <i class="fa-solid fa-trash"></i> Delete author
+            </button>
             <button class="btn btn-secondary" onclick="UnifiedPanel.close('authorPanel')">Cancel</button>
             <button
                 class="btn btn-primary"

@@ -25,7 +25,7 @@ from novelcast.services import (
 )
 
 from .helpers import build_reading_progress_card, resolve_progress
-from .preferences import device_preference_key
+from .preferences import device_preference_key, get_chapter_sort_preference
 
 router = APIRouter()
 
@@ -90,17 +90,13 @@ def story(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
     story_preferences = {
-        "chapter_sort": "asc",
+        "chapter_sort": get_chapter_sort_preference(request, current_user, settings),
         "file_sort": "asc",
     }
     device_id = request.cookies.get("novelcast_device_id")
     if current_user and device_id:
-        chapter_key = device_preference_key(device_id, "story.chapters.sort")
         file_key = device_preference_key(device_id, "story.files.sort")
-        chapter_sort = settings.get_user_preference(current_user["id"], chapter_key, "asc") if chapter_key else "asc"
         file_sort = settings.get_user_preference(current_user["id"], file_key, "asc") if file_key else "asc"
-        if chapter_sort in ("asc", "desc"):
-            story_preferences["chapter_sort"] = chapter_sort
         if file_sort in ("asc", "desc"):
             story_preferences["file_sort"] = file_sort
 

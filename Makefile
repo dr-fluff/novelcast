@@ -7,6 +7,7 @@ NPX := npx
 NPM := npm
 ANUBIS_PORT ?= 8192
 ANUBIS_URL := http://127.0.0.1:$(ANUBIS_PORT)/v1
+SHIM_HEADLESS ?= 0
 
 
 install:
@@ -21,7 +22,7 @@ dev: predev
 		-c auto \
 		"NOVELCAST_ANUBIS_SHIM_URL=$(ANUBIS_URL) $(UV) run python -m novelcast.main" \
 		"$(NPX) browser-sync start --config bs-config.js" \
-		"SHIM_USER_DATA_DIR=.tools/anubis-profile $(UV) run uvicorn anubis_shim:app --host 127.0.0.1 --port $(ANUBIS_PORT)"
+		"SHIM_USER_DATA_DIR=.tools/anubis-profile SHIM_HEADLESS=$(SHIM_HEADLESS) $(UV) run uvicorn anubis_shim:app --host 127.0.0.1 --port $(ANUBIS_PORT)"
 
 
 backend:
@@ -34,7 +35,7 @@ frontend:
 anubis:
 	$(UV) run playwright install chromium
 	@mkdir -p .tools
-	SHIM_USER_DATA_DIR=.tools/anubis-profile $(UV) run uvicorn anubis_shim:app --host 127.0.0.1 --port $(ANUBIS_PORT)
+	SHIM_USER_DATA_DIR=.tools/anubis-profile SHIM_HEADLESS=$(SHIM_HEADLESS) $(UV) run uvicorn anubis_shim:app --host 127.0.0.1 --port $(ANUBIS_PORT)
 
 
 predev:

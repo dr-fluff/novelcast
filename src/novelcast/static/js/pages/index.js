@@ -167,7 +167,7 @@
         document.head.appendChild(link);
     }
 
-    document.querySelectorAll('a.card[href], .card[data-story-url]').forEach((card) => {
+    document.querySelectorAll('.card[data-story-url]').forEach((card) => {
         card.addEventListener('mouseenter', () => {
             clearTimeout(prefetchTimer);
             prefetchTimer = setTimeout(() => prefetchStory(card), 150);
@@ -212,8 +212,8 @@ async function paintOfflineBadges() {
         return;
     }
 
-    document.querySelectorAll('a.card[href]').forEach((card) => {
-        const match = card.getAttribute('href').match(/story_id=(\d+)/);
+    document.querySelectorAll('.card[data-story-url]').forEach((card) => {
+        const match = card.dataset.storyUrl.match(/story_id=(\d+)/);
         const storyId = match?.[1];
         const badge = card.querySelector('.card-offline-badge');
         if (!badge) return;

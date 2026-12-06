@@ -24,7 +24,7 @@ from novelcast.utils.chapter_order import (
     unique_chapters,
 )
 
-from .preferences import device_preference_key
+from .preferences import get_chapter_sort_preference
 
 router = APIRouter()
 
@@ -61,16 +61,7 @@ def chapter(
     if content is None:
         raise HTTPException(status_code=404, detail="Chapter file missing")
 
-    chapter_sort = "asc"
-    device_id = request.cookies.get("novelcast_device_id")
-    if current_user and device_id:
-        chapter_key = device_preference_key(device_id, "story.chapters.sort")
-        if chapter_key:
-            chapter_sort = settings_service.get_user_preference(
-                current_user["id"], chapter_key, "asc"
-            )
-    if chapter_sort not in ("asc", "desc"):
-        chapter_sort = "asc"
+    chapter_sort = get_chapter_sort_preference(request, current_user, settings_service)
 
     chapter_list = chapters.list_by_story_filtered(story_id)
     if not chapter_list:

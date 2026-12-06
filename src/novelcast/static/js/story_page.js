@@ -48,6 +48,10 @@ const novelcastDeviceId = getNovelcastDeviceId();
 })();
 
 function saveDevicePreference(name, value) {
+    if (name === 'story.chapters.sort' && SORT_MODES.includes(value)) {
+        document.cookie = `novelcast_chapter_sort=${value}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    }
+
     fetch('/api/user-preferences', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

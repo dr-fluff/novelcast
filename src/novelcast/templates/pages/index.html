@@ -12,11 +12,12 @@ persist_key="library.index" ) }}
     <div
         class="card"
         data-story-url="{{ s[TemplateContext.URL] }}"
-        role="link"
-        tabindex="0"
-        onclick="window.location.href = this.dataset.storyUrl"
-        onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); window.location.href = this.dataset.storyUrl; }"
     >
+        <a
+            class="card-story-link"
+            href="{{ s[TemplateContext.URL] }}"
+            aria-label="Open {{ s[TemplateContext.DISPLAY_TITLE] }}"
+        ></a>
         <div class="card-cover">
             <img
                 src="{{ s[TemplateContext.COVER_URL] or '/static/images/cover-placeholder.svg' }}"

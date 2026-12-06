@@ -23,6 +23,7 @@ Env vars (all optional):
     SHIM_CONCURRENCY     parallel pages               (default: 2)
     SHIM_BLOCK_ASSETS    1 = skip images/media/fonts  (default: 1)
     SHIM_USER_AGENT      override the browser UA
+    SHIM_TIMEOUT_MS      challenge wait in milliseconds (default: 180000)
 """
 
 import asyncio
@@ -39,6 +40,7 @@ USER_DATA_DIR = os.environ.get("SHIM_USER_DATA_DIR", "./anubis_profile")
 HEADLESS = os.environ.get("SHIM_HEADLESS", "1") != "0"
 CONCURRENCY = int(os.environ.get("SHIM_CONCURRENCY", "2"))
 BLOCK_ASSETS = os.environ.get("SHIM_BLOCK_ASSETS", "1") != "0"
+DEFAULT_TIMEOUT_MS = int(os.environ.get("SHIM_TIMEOUT_MS", "180000"))
 USER_AGENT = os.environ.get(
     "SHIM_USER_AGENT",
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -219,7 +221,7 @@ async def v1(body: dict):
     url = body.get("url")
     if not url:
         return _envelope("error", "Missing url", start)
-    timeout_ms = int(body.get("maxTimeout", 60000))
+    timeout_ms = int(body.get("maxTimeout", DEFAULT_TIMEOUT_MS))
 
     async with _state["sem"]:
         try:
