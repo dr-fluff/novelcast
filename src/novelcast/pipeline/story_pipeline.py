@@ -138,7 +138,13 @@ class StoryPipeline:
             }
 
         self._write_metadata_json(base_dir, story)
-        self._update_append_stats(story_id, online_numbers)
+        self._update_append_stats(
+            story_id,
+            online_numbers,
+            existing_story.get("latest_online_chapter"),
+            existing_story.get("online_chapters"),
+            existing_story.get("latest_downloaded_chapter"),
+        )
 
         try:
             size_bytes = self.file_utils.dir_size(base_dir)
@@ -395,18 +401,32 @@ class StoryPipeline:
             total,
         )
 
-    def _update_append_stats(self, story_id: int, online_numbers: list[int]):
+    def _update_append_stats(
+        self,
+        story_id: int,
+        online_numbers: list[int],
+        previous_latest_online: int | None = None,
+        previous_online_count: int | None = None,
+        previous_latest_downloaded: int | None = None,
+    ):
         downloaded = self.chapters_repo.get_downloaded_numbers(story_id)
         total_local = len(self.chapters_repo.get_chapter_numbers(story_id))
         current_downloaded = downloaded.intersection(online_numbers)
+        latest_online = max(online_numbers) if online_numbers else None
+        if previous_latest_online is not None:
+            latest_online = max(latest_online or 0, previous_latest_online)
+        online_count = max(len(online_numbers), previous_online_count or 0)
+        latest_downloaded = max(current_downloaded) if current_downloaded else None
+        if previous_latest_downloaded is not None:
+            latest_downloaded = max(latest_downloaded or 0, previous_latest_downloaded)
 
         self.stories_repo.update_chapter_stats(
             story_id,
-            max(total_local, len(online_numbers)),
+            max(total_local, online_count),
             len(downloaded),
-            max(current_downloaded) if current_downloaded else None,
-            max(online_numbers) if online_numbers else None,
-            len(online_numbers),
+            latest_downloaded,
+            latest_online,
+            online_count,
         )
 
     def _move_epub(self, source_path: str, base_dir: Path):

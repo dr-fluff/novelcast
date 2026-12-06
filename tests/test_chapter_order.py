@@ -62,3 +62,13 @@ def test_book_chapter_titles_keep_their_unique_source_order():
 
     assert prev_id == 1
     assert next_id == 3
+
+
+def test_decimal_chapter_labels_keep_their_own_sequence():
+    chapters = [
+        {"id": 1, "chapter_number": 10, "title": "Chapter 2"},
+        {"id": 2, "chapter_number": 11, "title": "Chapter 2.1"},
+        {"id": 3, "chapter_number": 12, "title": "Chapter 2.10"},
+    ]
+
+    assert [chapter["chapter_number"] for chapter in unique_chapters(chapters)] == [10, 11, 12]

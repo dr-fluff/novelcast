@@ -215,6 +215,39 @@ def test_append_stats_ignore_downloaded_legacy_chapters():
     assert stories_repo.stats[3] == 198
 
 
+def test_append_stats_do_not_regress_chapter_stats_on_partial_sync():
+    class StatsStoriesRepository:
+        def update_chapter_stats(self, *args):
+            self.stats = args
+
+    class StatsChaptersRepository:
+        def get_downloaded_numbers(self, story_id):
+            return {950, 951, 952}
+
+        def get_chapter_numbers(self, story_id):
+            return {950, 951, 952}
+
+    stories_repo = StatsStoriesRepository()
+    pipeline = StoryPipeline(
+        stories_repo=stories_repo,
+        chapters_repo=StatsChaptersRepository(),
+        file_utils=None,
+    )
+
+    pipeline._update_append_stats(
+        1,
+        list(range(1, 26)),
+        previous_latest_online=1036,
+        previous_online_count=1036,
+        previous_latest_downloaded=1036,
+    )
+
+    assert stories_repo.stats[0] == 1036
+    assert stories_repo.stats[2] == 1036
+    assert stories_repo.stats[3] == 1036
+    assert stories_repo.stats[4] == 1036
+
+
 def test_append_refreshes_a_changed_source_cover(tmp_path):
     stories_repo = FakeStoriesRepository(tmp_path)
     chapters_repo = FakeAppendChaptersRepository()

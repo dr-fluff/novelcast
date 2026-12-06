@@ -214,14 +214,12 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
->>>>>>> 7125adbf86dc80ecfd31e2db54ee2707c6c2a593
-data/novelcast.db
-data/novelcast.db
+
 data/
-db/novelcast.db
+db/
+database/
 .env
 .env.bk
-
 
 anubis_profile/
 anubis_profile2/

@@ -179,11 +179,6 @@ def plan_story(conn, parser, story):
     if not chapters:
         plan["skip"] = "epub has no chapters"
         return plan
-    if len(chapters) != story["online_chapters"]:
-        plan["skip"] = (f"epub gives {len(chapters)} chapters but stories.online_chapters="
-                        f"{story['online_chapters']} (patterns differ from the app's?)")
-        return plan
-
     rows = load_rows(conn, story["id"])
     emap = {c["number"]: c for c in chapters}
     by_title = defaultdict(list)
@@ -311,12 +306,18 @@ def apply_story(conn, story, plan, include_moves=False):
 
         duplicate_files = prune_duplicate_html_files(conn, sid, stash)
 
+        epub_count = plan["epub"] if isinstance(plan["epub"], int) else len(plan["epub"])
         conn.execute(
             "UPDATE stories SET "
             "total_chapters = (SELECT count(*) FROM chapters WHERE story_id = :s), "
             "downloaded_chapters = (SELECT count(*) FROM chapters WHERE story_id = :s AND is_downloaded = 1), "
             "latest_downloaded_chapter = (SELECT max(chapter_number) FROM chapters "
-            "WHERE story_id = :s AND is_downloaded = 1) WHERE id = :s", {"s": sid})
+            "WHERE story_id = :s AND is_downloaded = 1), "
+            "online_chapters = :epub, "
+            "latest_online_chapter = :epub "
+            "WHERE id = :s",
+            {"s": sid, "epub": epub_count},
+        )
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
