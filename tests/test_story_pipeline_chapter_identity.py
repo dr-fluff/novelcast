@@ -242,10 +242,7 @@ def test_append_stats_do_not_regress_chapter_stats_on_partial_sync():
         previous_latest_downloaded=1036,
     )
 
-    assert stories_repo.stats[0] == 1036
-    assert stories_repo.stats[2] == 1036
-    assert stories_repo.stats[3] == 1036
-    assert stories_repo.stats[4] == 1036
+    assert stories_repo.stats == (1, 1036, 3, 1036, 1036, 1036)
 
 
 def test_append_refreshes_a_changed_source_cover(tmp_path):

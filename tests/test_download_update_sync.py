@@ -124,6 +124,74 @@ class TestStoryDownloadService(unittest.TestCase):
         self.assertEqual(metadata["title"], "Current title")
         self.assertEqual(metadata["description"], "Current description")
 
+    def test_update_story_metadata_reads_nested_source_and_preserves_missing_fields(self):
+        self.stories_repo.get_by_id.return_value = {
+            "id": 18,
+            "title": "Story",
+            "author": "Writer",
+            "subtitle": "Existing subtitle",
+            "description": "Existing description",
+            "publish_year": 2019,
+            "language": "English",
+            "series_list": ["Existing series"],
+            "genres_list": ["Existing genre"],
+            "tags_list": ["Existing tag"],
+            "source_url": "https://example.com/story",
+        }
+
+        self.service._update_story_metadata(
+            18,
+            {
+                "title": "Story",
+                "author": "Writer",
+                "url": "https://example.com/story",
+                "raw": {
+                    "description": "<p>Updated description</p>",
+                    "genre": ["New genre"],
+                },
+            },
+            {"source_url": "https://example.com/story"},
+        )
+
+        metadata = self.stories_repo.update_full_metadata.call_args.kwargs
+        self.assertEqual(metadata["description"], "Updated description")
+        self.assertEqual(metadata["genres"], ["New genre"])
+        self.assertEqual(metadata["subtitle"], "Existing subtitle")
+        self.assertEqual(metadata["publish_year"], 2019)
+        self.assertEqual(metadata["language"], "English")
+        self.assertEqual(metadata["series"], ["Existing series"])
+        self.assertEqual(metadata["tags"], ["Existing tag"])
+
+    def test_refresh_metadata_uses_metadata_only_check(self):
+        story = {
+            "id": 19,
+            "title": "Aura Overload",
+            "source_url": "https://www.royalroad.com/fiction/149866",
+        }
+        self.stories_repo.get_story_setting.return_value = None
+        self.orchestrator.check_updates.return_value = {
+            "title": "Aura Overload",
+            "author": "Athog H",
+            "url": story["source_url"],
+            "raw": {"description": "<p>Story description</p>", "genre": ["Fantasy"]},
+        }
+        self.stories_repo.get_by_id.return_value = {
+            "id": 19,
+            "title": "Aura Overload",
+            "author": "Athog H",
+            "source_url": story["source_url"],
+        }
+        self.pipeline.write_metadata_file = MagicMock()
+
+        result = self.service.refresh_metadata(story)
+
+        self.assertEqual(result["title"], "Aura Overload")
+        self.orchestrator.check_updates.assert_called_once_with(
+            story["source_url"], story_match=None
+        )
+        self.orchestrator.download.assert_not_called()
+        self.pipeline.write_metadata_file.assert_called_once_with(19)
+
     def test_update_story_returns_new_chapters(self):
         story = {
             "id": 101,
@@ -175,6 +243,34 @@ class TestStoryDownloadService(unittest.TestCase):
         self.orchestrator.download.assert_not_called()
         self.assertEqual(self.pipeline.append_calls, [])
 
+    def test_up_to_date_story_refreshes_metadata_from_metadata_check(self):
+        story = {"id": 112, "source_url": "https://example.com/story", "title": "Story"}
+        self.orchestrator.check_updates.return_value = {
+            "title": "Story",
+            "author": "Writer",
+            "url": story["source_url"],
+            "zchapters": [1, 2],
+            "raw": {
+                "description": "<p>Story description</p>",
+                "genre": ["Fantasy"],
+            },
+        }
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = [1, 2]
+        self.stories_repo.get_by_id.return_value = {
+            "id": 112,
+            "title": "Story",
+            "author": "Writer",
+            "source_url": story["source_url"],
+        }
+
+        result = self.service.update_story(story)
+
+        self.assertTrue(result["up_to_date"])
+        self.orchestrator.download.assert_not_called()
+        metadata = self.stories_repo.update_full_metadata.call_args.kwargs
+        self.assertEqual(metadata["description"], "Story description")
+        self.assertEqual(metadata["genres"], ["Fantasy"])
+
     def test_update_story_downloads_when_online_check_is_shorter_than_local_library(self):
         story = {"id": 103, "source_url": "https://example.com/story", "title": "Story"}
         self.orchestrator.check_updates.return_value = {"zchapters": [1, 2]}
@@ -187,7 +283,7 @@ class TestStoryDownloadService(unittest.TestCase):
         }
         self.parser.parse.return_value = {
             "title": "Story",
-            "chapters": [{"number": 1}, {"number": 2}],
+            "chapters": [{"number": 1}, {"number": 2}, {"number": 3}],
         }
         self.stories_repo.get_by_id.return_value = {"id": 103, "local_path": None}
 
@@ -218,6 +314,49 @@ class TestStoryDownloadService(unittest.TestCase):
         self.assertEqual(self.pipeline.append_calls, [])
         self.assertEqual(self.pipeline.persist_calls, [])
         self.stories_repo.update_full_metadata.assert_not_called()
+
+    def test_update_story_appends_title_verified_chapters_from_shorter_epub(self):
+        story = {
+            "id": 111,
+            "source_url": "https://example.com/story",
+            "title": "Story",
+            "telegram_notifications": False,
+        }
+        source_labels = list(range(617, 735))
+        local_chapters = [
+            {"chapter_number": number, "title": f"Chapter {number}"}
+            for number in range(1, 716)
+        ]
+        self.orchestrator.check_updates.return_value = {
+            "numChapters": 119,
+            "raw": {"zchapters": [[119, {"title": "Chapter 734"}]]},
+        }
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 716))
+        self.pipeline.chapters_repo.get_by_story.return_value = local_chapters
+        self.orchestrator.download.return_value = {
+            "url": story["source_url"],
+            "title": "Story",
+            "file_path": "/downloads/fresh.epub",
+        }
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [
+                {"number": index, "title": f"Chapter {number}"}
+                for index, number in enumerate(source_labels, start=1)
+            ],
+        }
+
+        result = self.service.update_story(story)
+
+        self.assertEqual(result["chapter_numbers"], list(range(716, 735)))
+        self.assertEqual(len(self.pipeline.append_calls), 1)
+        self.assertEqual(self.pipeline.persist_calls, [])
+        appended = self.pipeline.append_calls[0][1]
+        self.assertEqual(
+            [chapter["number"] for chapter in appended["chapters"]],
+            list(range(716, 735)),
+        )
+        self.assertIsNone(appended["source_file_path"])
 
     def test_check_story_updates_prefers_explicit_chapter_count(self):
         story = {"id": 105, "source_url": "https://example.com/story"}

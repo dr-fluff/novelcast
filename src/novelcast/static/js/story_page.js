@@ -317,6 +317,7 @@ window.openStoryMenu = function (btn) {
     const isStoryRead = section?.dataset.isStoryRead === 'true';
     let items = `<button class="file-dropdown-item" onclick="setStoryReadState(${isStoryRead ? 'false' : 'true'})"><i class="fa-solid ${isStoryRead ? 'fa-envelope-open' : 'fa-check-double'}"></i> ${isStoryRead ? 'Mark story as unread' : 'Mark story as read'}</button>`;
     items += `<button class="file-dropdown-item" onclick="updateStory()"><i class="fa-solid fa-arrows-rotate"></i> Update story</button>`;
+    items += `<button class="file-dropdown-item" onclick="refreshStoryMetadata()"><i class="fa-solid fa-circle-info"></i> Refresh metadata</button>`;
 
     if (_isStoryOffline) {
         items += `<button class="file-dropdown-item danger" onclick="removeOfflineCopy()"><i class="fa-solid fa-cloud-arrow-down"></i> Remove from offline</button>`;
@@ -408,6 +409,27 @@ window.updateStory = async function () {
     } catch (err) {
         window.showNotification?.(`Update failed: ${err.message}`, 'error', 7000) ||
             alert(`Update failed: ${err.message}`);
+    }
+};
+
+window.refreshStoryMetadata = async function () {
+    closeActiveDropdown();
+
+    const storyId = document.querySelector('.story-page')?.dataset.storyId;
+    if (!storyId) {
+        window.showNotification?.('Unable to refresh metadata: missing story ID.', 'error', 6000);
+        return;
+    }
+
+    try {
+        const res = await fetch(`/api/sync/metadata/story/${storyId}`, { method: 'POST' });
+        if (!res.ok) {
+            const text = await res.text();
+            throw new Error(text || res.statusText);
+        }
+        window.showNotification?.('Metadata refresh requested.', 'success', 5000);
+    } catch (err) {
+        window.showNotification?.(`Metadata refresh failed: ${err.message}`, 'error', 7000);
     }
 };
 

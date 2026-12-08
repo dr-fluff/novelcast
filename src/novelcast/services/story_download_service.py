@@ -316,20 +316,7 @@ class StoryDownloadService:
                 local_numbers = self.pipeline.chapters_repo.get_chapter_numbers(story_id)
                 parsed_numbers = [chapter["number"] for chapter in parsed.get("chapters", [])]
                 local_latest = max(local_numbers, default=0)
-                parsed_latest = max(parsed_numbers, default=0)
-                if parsed_latest < local_latest:
-                    logger.error(
-                        "Discarding incomplete full download: story=%s local_latest=%s downloaded_latest=%s",
-                        story_id,
-                        local_latest,
-                        parsed_latest,
-                    )
-                    raise RuntimeError(
-                        "The source returned an incomplete EPUB "
-                        f"({parsed_latest} chapters; library has chapter {local_latest}). "
-                        "Existing chapters were preserved; try again later."
-                    )
-
+                parsed_count = max(parsed_numbers, default=0)
                 expected_latest_number = update_check.get("source_latest_number")
                 downloaded_latest_title = max(
                     parsed.get("chapters", []),
@@ -355,11 +342,43 @@ class StoryDownloadService:
                         f"{expected_latest_number}). Existing chapters were preserved; try again later."
                     )
 
+                if parsed_count < local_latest:
+                    local_chapters = self.pipeline.chapters_repo.get_by_story(story_id)
+                    reconciled = self._reconcile_newer_source_chapters(
+                        parsed.get("chapters", []),
+                        local_chapters,
+                        local_latest,
+                        expected_latest_number,
+                    )
+                    if not reconciled:
+                        logger.error(
+                            "Could not safely reconcile a shorter EPUB: story=%s "
+                            "database_latest=%s parsed_count=%s source_latest=%s",
+                            story_id,
+                            local_latest,
+                            parsed_count,
+                            expected_latest_number,
+                        )
+                        raise RuntimeError(
+                            "The fresh EPUB has fewer parsed chapters than the library, "
+                            "and its chapter titles could not be safely aligned. "
+                            "Existing chapters were preserved; try again later."
+                        )
+
+                    parsed["chapters"] = reconciled
+                    # A partial EPUB must not replace the library's existing EPUB.
+                    parsed["source_file_path"] = None
+                    logger.warning(
+                        "Appending title-verified chapters from a shorter EPUB without replacing "
+                        "the stored EPUB: story=%s new_chapters=%s source_latest=%s",
+                        story_id,
+                        len(reconciled),
+                        expected_latest_number,
+                    )
+
             self._update_story_metadata(story_id, raw, parsed)
 
             new_chapters = self.pipeline.append_new_chapters(story_id, parsed)
-
-            self._refresh_metadata_from_json(story_id)
 
             check = self.pipeline.integrity_check(story_id)
             if not check["ok"]:
@@ -471,8 +490,11 @@ class StoryDownloadService:
             return {"story_id": story_id, "skipped": True}
 
         settings = self._load_patreon_settings(story_id)
-        raw = self._download_raw(source_url, story_match=settings.get("chapter_regex"))
-        parsed = self._parse_raw(raw, settings=settings)
+        raw = self.orchestrator.check_updates(source_url, story_match=settings.get("chapter_regex"))
+        if self._extract_metadata(raw) is None:
+            raise RuntimeError(f"The source returned no metadata for story {story_id}.")
+
+        parsed = {"source_url": source_url}
         self._update_story_metadata(story_id, raw, parsed)
         self.pipeline.write_metadata_file(story_id)
         self._emit("story_updated", {"story_id": story_id, "title": parsed.get("title") or story.get("title")})
@@ -548,6 +570,9 @@ class StoryDownloadService:
 
         settings = self._load_patreon_settings(story_id)  # NEW
         raw = self.orchestrator.check_updates(source_url, story_match=settings.get("chapter_regex"))
+        if self._extract_metadata(raw) is not None:
+            self._update_story_metadata(story_id, raw, {"source_url": source_url})
+
         online_numbers = self._online_chapter_numbers(raw)
         local_numbers = self.pipeline.chapters_repo.get_chapter_numbers(story_id)
         pending = sorted(number for number in online_numbers if number not in local_numbers)
@@ -653,6 +678,65 @@ class StoryDownloadService:
             normalized = re.sub(r"^\s*\[?\d+(?:\.\d+)?\s*", "", normalized)
         return re.sub(r"[\W_]+", " ", normalized).strip().casefold()
 
+    @staticmethod
+    def _normalize_chapter_identity(title: str | None) -> str:
+        return re.sub(r"[\W_]+", " ", title or "").strip().casefold()
+
+    def _reconcile_newer_source_chapters(
+        self,
+        downloaded_chapters: list[dict],
+        local_chapters: list[dict],
+        local_latest: int,
+        expected_latest: int | None,
+    ) -> list[dict]:
+        if not downloaded_chapters or expected_latest is None:
+            return []
+
+        local_titles: dict[str, list[int]] = {}
+        for chapter in local_chapters:
+            number = chapter.get("chapter_number")
+            title = self._normalize_chapter_identity(chapter.get("title"))
+            if number is not None and title:
+                local_titles.setdefault(title, []).append(number)
+
+        offsets: dict[int, int] = {}
+        anchors: list[tuple[int, int]] = []
+        for chapter in downloaded_chapters:
+            title = self._normalize_chapter_identity(chapter.get("title"))
+            matches = local_titles.get(title, [])
+            if title and len(matches) == 1:
+                offset = matches[0] - chapter["number"]
+                offsets[offset] = offsets.get(offset, 0) + 1
+                anchors.append((offset, matches[0]))
+
+        if not offsets:
+            return []
+
+        best_offset, anchor_count = max(offsets.items(), key=lambda item: item[1])
+        if anchor_count < 3 or any(
+            offset != best_offset and count == anchor_count for offset, count in offsets.items()
+        ):
+            return []
+
+        matching_local_numbers = [
+            local_number for offset, local_number in anchors if offset == best_offset
+        ]
+        if not matching_local_numbers or max(matching_local_numbers) < local_latest - 20:
+            return []
+
+        mapped_latest = downloaded_chapters[-1]["number"] + best_offset
+        if mapped_latest <= local_latest:
+            return []
+
+        newer = []
+        for chapter in downloaded_chapters:
+            number = chapter["number"] + best_offset
+            if number <= local_latest:
+                continue
+            newer.append({**chapter, "number": number})
+
+        return newer if newer and newer[-1]["number"] == mapped_latest else []
+
     def _online_chapter_numbers(self, raw: dict) -> list[int]:
         raw_metadata = raw.get("raw")
         if not isinstance(raw_metadata, dict):
@@ -684,48 +768,80 @@ class StoryDownloadService:
 
     def _update_story_metadata(self, story_id: int, raw: dict, parsed: dict) -> None:
         metadata = self._extract_metadata(raw)
+        current_story = self.stories_repo.get_by_id(story_id)
+        if not isinstance(current_story, dict):
+            current_story = {}
+
         if metadata is not None:
+            def retain_existing(value, field: str):
+                if value is not None and value != "" and value != []:
+                    return value
+                return current_story.get(field)
+
+            def retain_existing_list(name: str):
+                value = metadata.get(name)
+                if value:
+                    return value
+                existing = current_story.get(f"{name}_list")
+                if existing is not None:
+                    return existing
+                return self._normalize_metadata_list(current_story.get(name))
+
             self.stories_repo.update_full_metadata(
                 story_id=story_id,
-                title=metadata.get("title") or parsed.get("title") or raw.get("title") or "Unknown",
-                author=metadata.get("author") or parsed.get("author") or raw.get("author"),
-                subtitle=metadata.get("subtitle"),
-                description=metadata.get("description"),
-                publish_year=metadata.get("publish_year"),
-                language=metadata.get("language"),
-                series=metadata.get("series"),
-                genres=metadata.get("genres"),
-                tags=metadata.get("tags"),
-                source_url=parsed.get("source_url"),
-                story_site_id=raw.get("story_site_id"),
+                title=metadata.get("title") or parsed.get("title") or raw.get("title")
+                or current_story.get("title") or "Unknown",
+                author=metadata.get("author") or parsed.get("author") or raw.get("author")
+                or current_story.get("author"),
+                subtitle=retain_existing(metadata.get("subtitle"), "subtitle"),
+                description=retain_existing(metadata.get("description"), "description"),
+                publish_year=retain_existing(metadata.get("publish_year"), "publish_year"),
+                language=retain_existing(metadata.get("language"), "language"),
+                series=retain_existing_list("series"),
+                genres=retain_existing_list("genres"),
+                tags=retain_existing_list("tags"),
+                source_url=parsed.get("source_url") or raw.get("url") or current_story.get("source_url"),
+                story_site_id=raw.get("story_site_id") or current_story.get("story_site_id"),
             )
             return
 
         self.stories_repo.update_metadata(
             story_id,
-            parsed.get("title") or raw.get("title") or "Unknown",
-            parsed.get("author") or raw.get("author"),
+            parsed.get("title") or raw.get("title") or current_story.get("title") or "Unknown",
+            parsed.get("author") or raw.get("author") or current_story.get("author"),
         )
 
     def _extract_metadata(self, raw: dict) -> dict:
         if not raw:
             return None
 
-        title = raw.get("title")
-        author = raw.get("author")
-        subtitle = raw.get("subtitle") or raw.get("subtitleText")
+        raw_metadata = raw.get("raw")
+        if not isinstance(raw_metadata, dict):
+            raw_metadata = {}
 
-        description = raw.get("description") or raw.get("summary")
+        def first_value(*keys):
+            for source in (raw, raw_metadata):
+                for key in keys:
+                    value = source.get(key)
+                    if value is not None and value != "":
+                        return value
+            return None
+
+        title = first_value("title")
+        author = first_value("author")
+        subtitle = first_value("subtitle", "subtitleText")
+
+        description = first_value("description", "summary")
         if isinstance(description, str):
             description = clean_html_description(description)
 
-        publish_year = self._parse_publish_year(raw.get("datePublished") or raw.get("published") or raw.get("year"))
+        publish_year = self._parse_publish_year(first_value("datePublished", "published", "year"))
 
-        language = raw.get("language") or raw.get("langcode")
+        language = first_value("language", "langcode")
 
-        series = self._normalize_metadata_list(raw.get("series") or raw.get("series_name") or raw.get("series_info"))
-        genres = self._normalize_metadata_list(raw.get("genre") or raw.get("genres"))
-        tags = self._normalize_metadata_list(raw.get("subject_tags") or raw.get("tags") or raw.get("subjects"))
+        series = self._normalize_metadata_list(first_value("series", "series_name", "series_info"))
+        genres = self._normalize_metadata_list(first_value("genre", "genres"))
+        tags = self._normalize_metadata_list(first_value("subject_tags", "tags", "subjects"))
 
         metadata = {
             "title": title,
