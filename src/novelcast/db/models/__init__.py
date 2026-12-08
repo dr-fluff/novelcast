@@ -13,6 +13,7 @@ from novelcast.db.models.series import Series
 from novelcast.db.models.settings import ServerSetting, StorySetting, UserSetting
 from novelcast.db.models.stats import UserDailyActivity, UserDevice
 from novelcast.db.models.story import Story
+from novelcast.db.models.story_file import StoryFile
 from novelcast.db.models.tag import Tag
 from novelcast.db.models.user import PasswordResetToken, User
 
@@ -36,6 +37,7 @@ __all__ = [
     "UserDailyActivity",
     "UserDevice",
     "Story",
+    "StoryFile",
     "User",
     "PasswordResetToken",
     "Tag",

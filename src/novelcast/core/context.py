@@ -184,10 +184,17 @@ class AppContext:
     def _init_services(self):
         logger.info("Initializing services...")
 
-        self.stories = StoryService(self.stories_repo, author_repo=self.authors_repo)
+        self.stories = StoryService(
+            self.stories_repo,
+            author_repo=self.authors_repo,
+            files_repo=self.files_repo,
+        )
         restored_covers = self.stories.restore_local_cover_paths()
         if restored_covers:
             logger.info("Restored cover paths for %d stories", restored_covers)
+        catalogued_files = self.files_repo.catalog_existing_story_files()
+        if catalogued_files:
+            logger.info("Catalogued %d existing managed story files", catalogued_files)
         self.users = UserService(self.users_repo)
         self.auth = AuthService(self.users_repo)
         self.files = FileService(self.files_repo)
@@ -433,6 +440,7 @@ class AppContext:
         self.story_pipeline = StoryPipeline(
             stories_repo=self.stories_repo,
             chapters_repo=self.chapters_repo,
+            files_repo=self.files_repo,
             file_utils=self.file_utils,
             epub_parser=self.epub_parser,
         )

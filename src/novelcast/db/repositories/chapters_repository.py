@@ -1,5 +1,7 @@
 # novelcast/db/repositories/chapters_repository.py
 
+from datetime import UTC, datetime
+
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import selectinload
@@ -197,7 +199,7 @@ class ChaptersRepository(BaseRepository):
         url: str | None,
         file_path: str | None,
         is_downloaded: int,
-    ) -> None:
+    ) -> int | None:
         with self.session() as db:
             chapter = None
 
@@ -209,7 +211,7 @@ class ChaptersRepository(BaseRepository):
 
             # Do not reassign a URL that already belongs to another story.
             if chapter is not None and chapter.story_id != story_id:
-                return
+                return None
 
             if chapter is None:
                 # A chapter without a URL cannot use the URL uniqueness
@@ -239,7 +241,7 @@ class ChaptersRepository(BaseRepository):
                 chapter.is_downloaded = bool(is_downloaded)
 
             if not file_path:
-                return
+                return chapter.id
 
             # Reuse a matching HTML record instead of creating duplicates.
             existing_file = db.scalars(
@@ -252,6 +254,7 @@ class ChaptersRepository(BaseRepository):
 
             if existing_file:
                 existing_file.is_canonical = True
+                existing_file.created_at = datetime.now(UTC)
                 for other_file in chapter.files:
                     if other_file.id != existing_file.id and other_file.format == "html":
                         other_file.is_canonical = False
@@ -270,6 +273,7 @@ class ChaptersRepository(BaseRepository):
                         is_canonical=True,
                     )
                 )
+            return chapter.id
 
 
     def upsert_bulk(self, chapters: list[dict]) -> None:

@@ -1,13 +1,11 @@
 # novelcast/pipeline/story_pipeline.py
 
-import copy
 import hashlib
-import json
 import logging
 import shutil
 from pathlib import Path
 
-from novelcast.utils.html import clean_html_description
+from novelcast.utils.story_metadata import write_story_metadata_export
 
 logger = logging.getLogger(__name__)
 
@@ -28,11 +26,12 @@ class StoryPipeline:
     - business logic
     """
 
-    def __init__(self, stories_repo, chapters_repo, file_utils, epub_parser=None):
+    def __init__(self, stories_repo, chapters_repo, file_utils, epub_parser=None, files_repo=None):
         self.stories_repo = stories_repo
         self.chapters_repo = chapters_repo
         self.file_utils = file_utils
         self.epub_parser = epub_parser  # optional; used by integrity_check
+        self.files_repo = files_repo
 
     # ─────────────────────────────
     # STORY CONTENT PERSISTENCE
@@ -56,7 +55,7 @@ class StoryPipeline:
 
         epub_source_path = story.get("source_file_path")
         if epub_source_path:
-            self._move_epub(epub_source_path, base_dir)
+            self._move_epub(story_id, epub_source_path, base_dir)
 
         self.stories_repo.update_paths(
             story_id,
@@ -69,7 +68,7 @@ class StoryPipeline:
         for ch in story.get("chapters", []):
             chapter_numbers.append(self._persist_chapter(story_id, base_dir, story, ch))
 
-        self._write_metadata_json(base_dir, story)
+        self._write_metadata_json(story_id, base_dir)
         self._update_stats(story_id, chapter_numbers)
 
         try:
@@ -82,9 +81,15 @@ class StoryPipeline:
         return self.stories_repo.get_by_url(url)
 
     def get_local_epub_path(self, story_id: int) -> Path | None:
-        story = self.stories_repo.get_by_id(story_id) or {}
-        local_path = story.get("local_path")
-        return self._find_local_epub(local_path) if local_path else None
+        if not self.files_repo:
+            return None
+        path = self.files_repo.get_preferred_epub_path(story_id)
+        return Path(path) if path else None
+
+    def write_metadata_file(self, story_id: int) -> None:
+        story = self.stories_repo.get_by_id(story_id)
+        if story and story.get("local_path"):
+            self._write_metadata_json(story_id, Path(story["local_path"]))
 
     # ─────────────────────────────
     # APPEND CHAPTERS ONLY
@@ -108,7 +113,7 @@ class StoryPipeline:
 
         epub_source_path = story.get("source_file_path")
         if epub_source_path:
-            self._move_epub(epub_source_path, base_dir)
+            self._move_epub(story_id, epub_source_path, base_dir)
 
         existing = self.chapters_repo.get_chapter_numbers(story_id)
         restored_chapters = self._restore_missing_chapter_files(story_id, base_dir, story)
@@ -137,7 +142,7 @@ class StoryPipeline:
                 "title": ch.get("title"),
             }
 
-        self._write_metadata_json(base_dir, story)
+        self._write_metadata_json(story_id, base_dir)
         self._update_append_stats(
             story_id,
             online_numbers,
@@ -216,7 +221,7 @@ class StoryPipeline:
 
         # Look for a local EPUB to restore from
         local_path = story.get("local_path")
-        epub_path = self._find_local_epub(local_path) if local_path else None
+        epub_path = self.get_local_epub_path(story_id)
 
         if not epub_path:
             logger.warning(
@@ -306,14 +311,6 @@ class StoryPipeline:
 
         return result
 
-    def _find_local_epub(self, local_path: str) -> Path | None:
-        """Return the first .epub file found in the story directory, or None."""
-        base = Path(local_path)
-        if not base.exists():
-            return None
-        epubs = sorted(base.glob("*.epub"))
-        return epubs[0] if epubs else None
-
     # ─────────────────────────────
     # INTERNAL HELPERS
     # ─────────────────────────────
@@ -337,7 +334,7 @@ class StoryPipeline:
         if not chapter_url:
             chapter_url = path.as_uri()
 
-        self.chapters_repo.upsert(
+        chapter_id = self.chapters_repo.upsert(
             story_id,
             ch["number"],
             ch.get("title"),
@@ -345,6 +342,13 @@ class StoryPipeline:
             str(path),
             1,
         )
+        if self.files_repo:
+            self.files_repo.register_story_file(
+                story_id,
+                path,
+                "chapter",
+                chapter_id=chapter_id,
+            )
 
         return ch["number"]
 
@@ -370,23 +374,18 @@ class StoryPipeline:
 
         return restored
 
-    def _write_metadata_json(self, base_dir: Path, story: dict) -> None:
-        metadata = story.get("raw_metadata")
-        if not metadata:
+    def _write_metadata_json(self, story_id: int, base_dir: Path) -> None:
+        story = self.stories_repo.get_by_id(story_id)
+        if not story:
             return
 
-        metadata_copy = copy.deepcopy(metadata)
-        if isinstance(metadata_copy.get("description"), str):
-            metadata_copy["description"] = clean_html_description(metadata_copy["description"])
-
-        metadata_path = base_dir / "metadata.json"
         try:
-            metadata_path.write_text(
-                json.dumps(metadata_copy, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            metadata_path = write_story_metadata_export(story, base_dir)
+            if self.files_repo:
+                self.files_repo.register_story_file(story_id, metadata_path, "metadata")
         except Exception:
             logger.exception("Failed to write metadata.json")
+            raise
 
     def _update_stats(self, story_id: int, chapter_numbers: list[int]):
         total = len(chapter_numbers)
@@ -429,7 +428,7 @@ class StoryPipeline:
             online_count,
         )
 
-    def _move_epub(self, source_path: str, base_dir: Path):
+    def _move_epub(self, story_id: int, source_path: str, base_dir: Path):
         source = Path(source_path)
         if not source.exists():
             logger.error(
@@ -441,6 +440,8 @@ class StoryPipeline:
         dest = base_dir / self.file_utils.safe(source.name)
         shutil.move(str(source), str(dest))
         logger.info("Moved epub %s -> %s", source, dest)
+        if self.files_repo:
+            self.files_repo.register_story_file(story_id, dest, "epub")
 
     def _write_cover(self, base_dir: Path, cover_bytes: bytes | None):
         if not cover_bytes:
@@ -479,6 +480,8 @@ class StoryPipeline:
 
         try:
             if cover_path.read_bytes() == cover_bytes:
+                if self.files_repo:
+                    self.files_repo.register_story_file(story_id, cover_path, "cover")
                 return str(cover_path)
         except FileNotFoundError:
             pass
@@ -488,4 +491,6 @@ class StoryPipeline:
         saved_path = self._write_cover(base_dir, cover_bytes)
         if saved_path:
             self.stories_repo.update_cover(story_id, saved_path)
+            if self.files_repo:
+                self.files_repo.register_story_file(story_id, saved_path, "cover")
         return saved_path

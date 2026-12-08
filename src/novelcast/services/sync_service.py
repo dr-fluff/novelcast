@@ -200,7 +200,7 @@ class LibrarySyncService:
                     continue
 
                 count = int(result.get("pending_chapters", 0) or 0)
-                if not count:
+                if not count and not result.get("requires_full_update"):
                     continue
 
                 pending_chapters += count

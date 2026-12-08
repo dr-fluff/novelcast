@@ -35,18 +35,22 @@ class DummyRepo:
         return None
 
 
-def test_get_story_files_uses_cache_for_same_directory(tmp_path):
+class DummyFilesRepo:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def get_for_story(self, story_id, local_path):
+        return self.rows
+
+
+def test_get_story_files_returns_only_database_catalog_entries(tmp_path):
     story_dir = tmp_path / "story"
     story_dir.mkdir()
-    (story_dir / "a.txt").write_text("hello", encoding="utf-8")
+    (story_dir / "unregistered.mp3").write_text("audio", encoding="utf-8")
 
-    service = StoryService(DummyRepo())
+    catalogued = [{"relative_path": "metadata.json", "size": "10 B"}]
+    service = StoryService(DummyRepo(), files_repo=DummyFilesRepo(catalogued))
     story = {"id": 1, "local_path": str(story_dir)}
-
     service.get_story = lambda story_id: story
 
-    first = service.get_story_files(1)
-    second = service.get_story_files(1)
-
-    assert len(first) == 1
-    assert first == second
+    assert service.get_story_files(1) == catalogued

@@ -1,7 +1,6 @@
 import json
 import re
 from datetime import UTC, datetime
-from pathlib import Path
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
@@ -12,6 +11,7 @@ from novelcast.db.models import (
     Genre,
     Series,
     Story,
+    StoryFile,
     StorySetting,
     Tag,
 )
@@ -52,17 +52,34 @@ class StoriesRepository(BaseRepository):
                     (Chapter.story_id == subq.c.story_id) & (Chapter.chapter_number == subq.c.max_num),
                 )
             ).all()
-            latest_chapter = {
-                row.story_id: {"title": row.title, "updated_at": row.created_at} for row in rows
-            }
+            latest_chapter = {row.story_id: row.title for row in rows}
+
+            latest_chapter_file_rows = db.execute(
+                select(
+                    Chapter.story_id,
+                    StoryFile.modified_at,
+                )
+                .join(StoryFile, StoryFile.chapter_id == Chapter.id)
+                .join(
+                    subq,
+                    (Chapter.story_id == subq.c.story_id) & (Chapter.chapter_number == subq.c.max_num),
+                )
+                .where(StoryFile.kind == "chapter", StoryFile.format == "html")
+            ).all()
+            latest_chapter_file_at = {}
+            for row in latest_chapter_file_rows:
+                updated_at = row.modified_at
+                if updated_at is None:
+                    continue
+                previous = latest_chapter_file_at.get(row.story_id)
+                if previous is None or updated_at > previous:
+                    latest_chapter_file_at[row.story_id] = updated_at
 
             for d in dicts:
-                latest = latest_chapter.get(d["id"], {})
-                d["chapter"] = latest.get("title")
-                # Chapters do not currently have a separate source-update timestamp.
-                # Their creation time records when the newest chapter was added to
-                # NovelCast, which is the best available update signal.
-                d["latest_chapter_updated_at"] = latest.get("updated_at")
+                d["chapter"] = latest_chapter.get(d["id"])
+                # Chapter rows retain their original creation time when their
+                # content file is refreshed, so use the latest HTML file timestamp.
+                d["latest_chapter_updated_at"] = latest_chapter_file_at.get(d["id"])
 
             return dicts
 

@@ -2,7 +2,6 @@
 
 import asyncio
 import inspect
-import json
 import logging
 import re
 import shutil
@@ -191,7 +190,6 @@ class StoryDownloadService:
                 author_repo.link_to_story(author_id, story_id)
 
             self.pipeline.persist(story_id, parsed)
-            self._refresh_metadata_from_json(story_id)
 
             telegram = getattr(self, "telegram", None)
             if telegram and self.settings_service.get(setting_keys.TELEGRAM_SETTINGS.ENABLED).value:
@@ -250,6 +248,8 @@ class StoryDownloadService:
             },
         )
 
+        requires_full_update = False
+        update_check = {}
         try:
             update_check = self.check_story_updates(story)
         except Exception:
@@ -263,6 +263,7 @@ class StoryDownloadService:
             # chapter.  Check it on every requested story update, including
             # otherwise up-to-date stories.
             self.refresh_cover(story)
+            requires_full_update = bool(update_check.get("requires_full_update"))
             if update_check.get("up_to_date"):
                 integrity = self.pipeline.integrity_check(story_id)
                 if not integrity["ok"]:
@@ -286,7 +287,22 @@ class StoryDownloadService:
                 }
 
         settings = self._load_patreon_settings(story_id)
-        existing_epub = self.pipeline.get_local_epub_path(story_id)
+        existing_epub = None
+        if not requires_full_update:
+            existing_epub = self.pipeline.get_local_epub_path(story_id)
+            if existing_epub and "conflicted" in existing_epub.name.casefold():
+                logger.warning(
+                    "Ignoring conflicted EPUB copy and downloading a fresh EPUB: story=%s path=%s",
+                    story_id,
+                    existing_epub,
+                )
+                existing_epub = None
+
+        if requires_full_update:
+            logger.info(
+                "Using a fresh EPUB download because the update check was incomplete: story=%s",
+                story_id,
+            )
 
         raw = self._download_raw(
             source_url,
@@ -296,6 +312,49 @@ class StoryDownloadService:
         staged_epub = raw.get("file_path")
         try:
             parsed = self._parse_raw(raw, settings=settings)
+            if requires_full_update:
+                local_numbers = self.pipeline.chapters_repo.get_chapter_numbers(story_id)
+                parsed_numbers = [chapter["number"] for chapter in parsed.get("chapters", [])]
+                local_latest = max(local_numbers, default=0)
+                parsed_latest = max(parsed_numbers, default=0)
+                if parsed_latest < local_latest:
+                    logger.error(
+                        "Discarding incomplete full download: story=%s local_latest=%s downloaded_latest=%s",
+                        story_id,
+                        local_latest,
+                        parsed_latest,
+                    )
+                    raise RuntimeError(
+                        "The source returned an incomplete EPUB "
+                        f"({parsed_latest} chapters; library has chapter {local_latest}). "
+                        "Existing chapters were preserved; try again later."
+                    )
+
+                expected_latest_number = update_check.get("source_latest_number")
+                downloaded_latest_title = max(
+                    parsed.get("chapters", []),
+                    key=lambda chapter: chapter.get("number") or 0,
+                    default={},
+                ).get("title")
+                downloaded_latest_number = self._chapter_number(downloaded_latest_title)
+                if (
+                    expected_latest_number is not None
+                    and downloaded_latest_number is not None
+                    and downloaded_latest_number < expected_latest_number
+                ):
+                    logger.error(
+                        "Discarding download that does not reach the source's latest chapter: "
+                        "story=%s source_latest=%s downloaded_latest=%s",
+                        story_id,
+                        expected_latest_number,
+                        downloaded_latest_number,
+                    )
+                    raise RuntimeError(
+                        "The downloaded EPUB does not contain the source's latest chapter "
+                        f"(chapter {downloaded_latest_number}; source has chapter "
+                        f"{expected_latest_number}). Existing chapters were preserved; try again later."
+                    )
+
             self._update_story_metadata(story_id, raw, parsed)
 
             new_chapters = self.pipeline.append_new_chapters(story_id, parsed)
@@ -415,6 +474,7 @@ class StoryDownloadService:
         raw = self._download_raw(source_url, story_match=settings.get("chapter_regex"))
         parsed = self._parse_raw(raw, settings=settings)
         self._update_story_metadata(story_id, raw, parsed)
+        self.pipeline.write_metadata_file(story_id)
         self._emit("story_updated", {"story_id": story_id, "title": parsed.get("title") or story.get("title")})
         return {"story_id": story_id, "title": parsed.get("title") or story.get("title")}
 
@@ -468,7 +528,6 @@ class StoryDownloadService:
                 parsed = self._parse_raw(raw, settings=settings)
                 self._update_story_metadata(story_id, raw, parsed)
                 self.pipeline.persist(story_id, parsed)
-                self._refresh_metadata_from_json(story_id)
                 logger.info("integrity_check: redownload complete for story %s", story_id)
             except Exception:
                 logger.exception("integrity_check: redownload failed for story %s", story_id)
@@ -492,7 +551,44 @@ class StoryDownloadService:
         online_numbers = self._online_chapter_numbers(raw)
         local_numbers = self.pipeline.chapters_repo.get_chapter_numbers(story_id)
         pending = sorted(number for number in online_numbers if number not in local_numbers)
-        up_to_date = bool(online_numbers) and not pending
+        online_latest = max(online_numbers, default=0)
+        local_latest = max(local_numbers, default=0)
+        source_latest = self._latest_source_chapter(raw)
+        local_chapters = self.pipeline.chapters_repo.get_by_story(story_id)
+        local_latest_chapter = max(
+            local_chapters,
+            key=lambda chapter: chapter.get("chapter_number") or 0,
+            default={},
+        )
+        source_latest_title = source_latest.get("title")
+        local_latest_title = local_latest_chapter.get("title")
+        source_latest_number = self._chapter_number(source_latest_title)
+        local_latest_number = self._chapter_number(local_latest_title)
+        same_latest_title = bool(source_latest_title and local_latest_title) and (
+            self._normalize_chapter_title(source_latest_title) == self._normalize_chapter_title(local_latest_title)
+        )
+        source_has_newer_number = (
+            source_latest_number is not None
+            and local_latest_number is not None
+            and source_latest_number > local_latest_number
+        )
+        listing_is_shorter = bool(online_numbers) and online_latest < local_latest
+        requires_full_update = source_has_newer_number or (listing_is_shorter and not same_latest_title)
+        up_to_date = bool(online_numbers) and not pending and not requires_full_update
+
+        if requires_full_update:
+            logger.warning(
+                "The source's latest chapter is newer or its metadata listing is incomplete: "
+                "story=%s source_title=%r source_number=%s local_title=%r local_number=%s "
+                "online=%s local=%s; requiring a full update",
+                story_id,
+                source_latest_title,
+                source_latest_number,
+                local_latest_title,
+                local_latest_number,
+                online_latest,
+                local_latest,
+            )
 
         return {
             "story_id": story_id,
@@ -502,22 +598,79 @@ class StoryDownloadService:
             "online_chapters": len(online_numbers),
             "local_chapters": len(local_numbers),
             "up_to_date": up_to_date,
+            "requires_full_update": requires_full_update,
+            "source_latest_title": source_latest_title,
+            "source_latest_number": source_latest_number,
+            "local_latest_title": local_latest_title,
+            "local_latest_number": local_latest_number,
         }
 
-    def _online_chapter_numbers(self, raw: dict) -> list[int]:
-        chapters = raw.get("chapters") or raw.get("raw", {}).get("chapters")
-        chapters = chapters or raw.get("zchapters") or raw.get("raw", {}).get("zchapters")
+    def _latest_source_chapter(self, raw: dict) -> dict:
+        raw_metadata = raw.get("raw")
+        if not isinstance(raw_metadata, dict):
+            raw_metadata = {}
 
-        if chapters:
-            return list(range(1, len(chapters) + 1))
+        for chapters_key in ("zchapters", "chapters"):
+            chapters = raw_metadata.get(chapters_key)
+            if not isinstance(chapters, list):
+                continue
+            for item in reversed(chapters):
+                metadata = item[1] if isinstance(item, (list, tuple)) and len(item) > 1 else item
+                if isinstance(metadata, dict):
+                    title = metadata.get("title") or metadata.get("name")
+                    if title:
+                        return {"title": str(title)}
+                elif isinstance(metadata, str) and metadata.strip():
+                    return {"title": metadata.strip()}
+
+        chapters = raw.get("chapters")
+        if isinstance(chapters, list):
+            for chapter in reversed(chapters):
+                if isinstance(chapter, dict) and chapter.get("title"):
+                    return {"title": str(chapter["title"])}
+
+        return {}
+
+    @staticmethod
+    def _chapter_number(title: str | None) -> int | None:
+        if not title:
+            return None
+
+        match = re.search(r"\b(?:chapter|ch\.?)\s*#?\s*(\d+)\b", title, re.IGNORECASE)
+        if match:
+            return int(match.group(1))
+
+        match = re.match(r"\s*\[?(\d+)(?:\.\d+)?(?:\s|[.):-])", title)
+        return int(match.group(1)) if match else None
+
+    @staticmethod
+    def _normalize_chapter_title(title: str | None) -> str:
+        normalized = title or ""
+        chapter_match = re.search(r"\b(?:chapter|ch\.?)\s*#?\s*\d+\b", normalized, re.IGNORECASE)
+        if chapter_match:
+            normalized = normalized[chapter_match.end() :]
+        else:
+            normalized = re.sub(r"^\s*\[?\d+(?:\.\d+)?\s*", "", normalized)
+        return re.sub(r"[\W_]+", " ", normalized).strip().casefold()
+
+    def _online_chapter_numbers(self, raw: dict) -> list[int]:
+        raw_metadata = raw.get("raw")
+        if not isinstance(raw_metadata, dict):
+            raw_metadata = {}
 
         for key in ("numChapters", "num_chapters", "chapter_count"):
-            value = raw.get(key) or raw.get("raw", {}).get(key)
+            value = raw.get(key) or raw_metadata.get(key)
             try:
                 count = int(value)
             except (TypeError, ValueError):
                 continue
             return list(range(1, count + 1))
+
+        chapters = raw.get("chapters") or raw_metadata.get("chapters")
+        chapters = chapters or raw.get("zchapters") or raw_metadata.get("zchapters")
+
+        if chapters:
+            return list(range(1, len(chapters) + 1))
 
         return []
 
@@ -530,8 +683,7 @@ class StoryDownloadService:
             shutil.rmtree(staging_path.parent, ignore_errors=True)
 
     def _update_story_metadata(self, story_id: int, raw: dict, parsed: dict) -> None:
-        metadata_json = self._load_local_metadata_json(story_id)
-        metadata = self._extract_metadata(metadata_json or raw)
+        metadata = self._extract_metadata(raw)
         if metadata is not None:
             self.stories_repo.update_full_metadata(
                 story_id=story_id,
@@ -554,37 +706,6 @@ class StoryDownloadService:
             parsed.get("title") or raw.get("title") or "Unknown",
             parsed.get("author") or raw.get("author"),
         )
-
-    def _load_local_metadata_json(self, story_id: int) -> dict | None:
-        story = self.stories_repo.get_by_id(story_id)
-        if not story:
-            return None
-
-        local_path = story.get("local_path")
-        if not local_path:
-            return None
-
-        metadata_path = Path(local_path) / "metadata.json"
-        if not metadata_path.exists():
-            return None
-
-        try:
-            return json.loads(metadata_path.read_text(encoding="utf-8"))
-        except Exception:
-            logger.exception("Failed to read metadata.json for story %s", story_id)
-            return None
-
-    def _refresh_metadata_from_json(self, story_id: int) -> None:
-        metadata = self._load_local_metadata_json(story_id)
-        if not metadata:
-            return
-
-        story = self.stories_repo.get_by_id(story_id)
-        if not story:
-            return
-
-        parsed = {"source_url": story.get("source_url")}
-        self._update_story_metadata(story_id, metadata, parsed)
 
     def _extract_metadata(self, raw: dict) -> dict:
         if not raw:

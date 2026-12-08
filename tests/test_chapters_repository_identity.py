@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -75,6 +77,43 @@ def test_upsert_same_chapter_does_not_duplicate_file_records(tmp_path):
             assert len(files) == 1
             assert files[0].id == original_file_id
 
+    finally:
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_upsert_refreshes_html_file_timestamp_when_reusing_file(tmp_path):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    repo = ChaptersRepository(Session)
+    chapter_path = tmp_path / "chapter.html"
+    chapter_path.write_text("Updated chapter", encoding="utf-8")
+
+    try:
+        with Session() as db:
+            story = Story(
+                title="Test story",
+                story_site_id="test-story-file-timestamp",
+                source_url="https://example.com/file-timestamp",
+            )
+            db.add(story)
+            db.commit()
+            story_id = story.id
+
+        repo.upsert(story_id, 1, "Chapter 1", None, str(chapter_path), 1)
+
+        old_timestamp = datetime(2020, 1, 1)
+        with Session() as db:
+            chapter_file = db.scalars(select(ChapterFile)).one()
+            chapter_file.created_at = old_timestamp
+            db.commit()
+
+        repo.upsert(story_id, 1, "Chapter 1", None, str(chapter_path), 1)
+
+        with Session() as db:
+            chapter_file = db.scalars(select(ChapterFile)).one()
+            assert chapter_file.created_at > old_timestamp
     finally:
         Base.metadata.drop_all(engine)
         engine.dispose()

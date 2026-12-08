@@ -61,7 +61,11 @@ async def _run_auto_check(ctx):
 
         result = await asyncio.to_thread(sync_svc.check_updates, auto_stories)
 
-        if result.get("pending_chapters", 0) > 0:
+        requires_full_update = any(
+            story.get("requires_full_update")
+            for story in result.get("stories", [])
+        )
+        if result.get("pending_chapters", 0) > 0 or requires_full_update:
             await asyncio.to_thread(sync_svc.update_all, auto_stories)
         else:
             # A Royal Road cover can change without a chapter update.

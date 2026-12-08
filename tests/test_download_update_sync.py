@@ -48,6 +48,7 @@ class TestStoryDownloadService(unittest.TestCase):
         self.parser = MagicMock()
         self.stories_repo = MagicMock()
         self.pipeline = FakePipeline()
+        self.pipeline.chapters_repo.get_by_story.return_value = []
         self.notifier = MagicMock()
         self.settings_service = MagicMock()
         self.service = StoryDownloadService(
@@ -107,6 +108,22 @@ class TestStoryDownloadService(unittest.TestCase):
         self.assertEqual(self.pipeline.persist_calls[0][0], 42)
         self.assertTrue(self.notifier.called)
 
+    def test_metadata_json_does_not_override_source_metadata(self):
+        with TemporaryDirectory() as directory:
+            (Path(directory) / "metadata.json").write_text('{"title": "Stale title"}', encoding="utf-8")
+            self.stories_repo.get_by_id.return_value = {"id": 17, "local_path": directory}
+
+            self.service._update_story_metadata(
+                17,
+                {"title": "Current title", "author": "Writer", "description": "Current description"},
+                {"source_url": "https://example.com/story"},
+            )
+
+        self.stories_repo.update_full_metadata.assert_called_once()
+        metadata = self.stories_repo.update_full_metadata.call_args.kwargs
+        self.assertEqual(metadata["title"], "Current title")
+        self.assertEqual(metadata["description"], "Current description")
+
     def test_update_story_returns_new_chapters(self):
         story = {
             "id": 101,
@@ -158,16 +175,159 @@ class TestStoryDownloadService(unittest.TestCase):
         self.orchestrator.download.assert_not_called()
         self.assertEqual(self.pipeline.append_calls, [])
 
-    def test_update_story_skips_download_when_local_has_extra_chapters(self):
+    def test_update_story_downloads_when_online_check_is_shorter_than_local_library(self):
         story = {"id": 103, "source_url": "https://example.com/story", "title": "Story"}
         self.orchestrator.check_updates.return_value = {"zchapters": [1, 2]}
         self.pipeline.chapters_repo.get_chapter_numbers.return_value = [1, 2, 3]
+        self.pipeline.local_epub_path = Path("/library/story/stale.epub")
+        self.orchestrator.download.return_value = {
+            "url": story["source_url"],
+            "title": "Story",
+            "file_path": None,
+        }
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": 1}, {"number": 2}],
+        }
+        self.stories_repo.get_by_id.return_value = {"id": 103, "local_path": None}
 
         result = self.service.update_story(story)
 
-        self.assertTrue(result["up_to_date"])
+        self.assertNotIn("up_to_date", result)
         self.assertEqual(result["new_chapters"], 0)
-        self.orchestrator.download.assert_not_called()
+        self.orchestrator.download.assert_called_once()
+        self.assertIsNone(self.orchestrator.download.call_args.kwargs["existing_epub"])
+
+    def test_update_story_preserves_library_when_fresh_epub_is_still_incomplete(self):
+        story = {"id": 107, "source_url": "https://example.com/story", "title": "Story"}
+        self.orchestrator.check_updates.return_value = {"zchapters": [1, 2]}
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 212))
+        self.orchestrator.download.return_value = {
+            "url": story["source_url"],
+            "title": "Story",
+            "file_path": "/downloads/incomplete.epub",
+        }
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": number} for number in range(1, 72)],
+        }
+
+        with self.assertRaisesRegex(RuntimeError, "Existing chapters were preserved"):
+            self.service.update_story(story)
+
+        self.assertEqual(self.pipeline.append_calls, [])
+        self.assertEqual(self.pipeline.persist_calls, [])
+        self.stories_repo.update_full_metadata.assert_not_called()
+
+    def test_check_story_updates_prefers_explicit_chapter_count(self):
+        story = {"id": 105, "source_url": "https://example.com/story"}
+        self.orchestrator.check_updates.return_value = {
+            "chapters": [{"number": number} for number in range(1, 161)],
+            "raw": {"numChapters": 1438},
+        }
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 1411))
+
+        result = self.service.check_story_updates(story)
+
+        self.assertEqual(result["online_chapters"], 1438)
+        self.assertEqual(result["pending_chapters"], 28)
+        self.assertFalse(result["requires_full_update"])
+
+    def test_update_story_does_not_update_from_a_conflicted_epub_copy(self):
+        story = {"id": 106, "source_url": "https://example.com/story", "title": "Story"}
+        self.orchestrator.check_updates.return_value = {"zchapters": [1, 2, 3]}
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = [1, 2]
+        self.pipeline.local_epub_path = Path("/library/story/Story_Conflicted_copy.epub")
+        self.orchestrator.download.return_value = {
+            "url": story["source_url"],
+            "title": "Story",
+            "file_path": None,
+        }
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": 1}, {"number": 2}, {"number": 3}],
+        }
+        self.stories_repo.get_by_id.return_value = {"id": 106, "local_path": None}
+
+        self.service.update_story(story)
+
+        self.assertIsNone(self.orchestrator.download.call_args.kwargs["existing_epub"])
+
+    def test_check_story_updates_requires_full_update_when_online_listing_is_shorter(self):
+        story = {"id": 104, "source_url": "https://example.com/story"}
+        self.orchestrator.check_updates.return_value = {"zchapters": [1, 2]}
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = [1, 2, 488]
+
+        result = self.service.check_story_updates(story)
+
+        self.assertEqual(result["pending_chapters"], 0)
+        self.assertFalse(result["up_to_date"])
+        self.assertTrue(result["requires_full_update"])
+
+    def test_check_story_updates_compares_remote_and_local_latest_chapter_numbers(self):
+        story = {"id": 108, "source_url": "https://example.com/story"}
+        self.orchestrator.check_updates.return_value = {
+            "chapters": [{"number": number} for number in range(1, 161)],
+            "raw": {
+                "zchapters": [[160, {"title": "Chapter 1438 - The Fate of a Grand Alliance"}]],
+            },
+        }
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 1411))
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"chapter_number": 1410, "title": "Chapter 1368 - Justified Peak of Hubris"},
+        ]
+
+        result = self.service.check_story_updates(story)
+
+        self.assertEqual(result["source_latest_number"], 1438)
+        self.assertEqual(result["local_latest_number"], 1368)
+        self.assertTrue(result["requires_full_update"])
+
+    def test_check_story_updates_treats_matching_latest_title_as_current(self):
+        story = {"id": 109, "source_url": "https://example.com/story"}
+        self.orchestrator.check_updates.return_value = {
+            "chapters": [{"number": number} for number in range(1, 161)],
+            "raw": {
+                "zchapters": [
+                    [160, {"title": "The Primal Hunter Chapter 1438 - The Fate of a Grand Alliance"}],
+                ],
+            },
+        }
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 1411))
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"chapter_number": 1410, "title": "Chapter 1438 - The Fate of a Grand Alliance"},
+        ]
+
+        result = self.service.check_story_updates(story)
+
+        self.assertTrue(result["up_to_date"])
+        self.assertFalse(result["requires_full_update"])
+
+    def test_update_story_rejects_download_that_does_not_reach_remote_latest_chapter(self):
+        story = {"id": 110, "source_url": "https://example.com/story", "title": "Story"}
+        self.orchestrator.check_updates.return_value = {
+            "chapters": [{"number": number} for number in range(1, 3)],
+            "raw": {"zchapters": [[2, {"title": "Chapter 20 - Newest"}]]},
+        }
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 3))
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"chapter_number": 2, "title": "Chapter 19 - Previous"},
+        ]
+        self.orchestrator.download.return_value = {
+            "url": story["source_url"],
+            "title": "Story",
+            "file_path": "/downloads/incomplete.epub",
+        }
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": number, "title": f"Chapter {number} - old"} for number in range(1, 20)]
+            + [{"number": 20, "title": "Chapter 19 - old"}],
+        }
+
+        with self.assertRaisesRegex(RuntimeError, "does not contain the source's latest chapter"):
+            self.service.update_story(story)
+
+        self.assertEqual(self.pipeline.append_calls, [])
 
     def test_check_story_updates_returns_pending_chapters(self):
         story = {"id": 200, "source_url": "https://example.com/story"}
@@ -294,22 +454,25 @@ class TestLibrarySyncService(unittest.TestCase):
         self.assertEqual(result["new_chapters"], 2)
         self.download.update_story.assert_called_once()
 
-    def test_check_updates_only_pending_stories(self):
+    def test_check_updates_includes_pending_and_incomplete_stories(self):
         self.stories.get_all_stories.return_value = [
             {"id": 1, "source_url": "https://example.com/1"},
             {"id": 2, "source_url": "https://example.com/2"},
+            {"id": 3, "source_url": "https://example.com/3"},
         ]
         self.download.check_story_updates.side_effect = [
             {"story_id": 1, "pending_chapters": 0},
             {"story_id": 2, "pending_chapters": 3},
+            {"story_id": 3, "pending_chapters": 0, "requires_full_update": True},
         ]
 
         result = self.sync_service.check_updates()
 
-        self.assertEqual(result["stories_checked"], 2)
-        self.assertEqual(result["stories_with_updates"], 1)
+        self.assertEqual(result["stories_checked"], 3)
+        self.assertEqual(result["stories_with_updates"], 2)
         self.assertEqual(result["pending_chapters"], 3)
         self.assertEqual(result["stories"][0]["story_id"], 2)
+        self.assertTrue(result["stories"][1]["requires_full_update"])
 
 
 class TestAutoSyncWorker(unittest.IsolatedAsyncioTestCase):
@@ -345,3 +508,22 @@ class TestAutoSyncWorker(unittest.IsolatedAsyncioTestCase):
 
         ctx.library_sync.refresh_covers.assert_called_once_with([1])
         ctx.library_sync.update_all.assert_not_called()
+
+    async def test_run_auto_check_updates_when_metadata_listing_is_incomplete(self):
+        ctx = MagicMock()
+        ctx.library_sync = MagicMock()
+        ctx.stories = MagicMock()
+
+        ctx.library_sync.auto_sync_enabled.return_value = True
+        ctx.stories.get_all_stories.return_value = [
+            {"id": 1, "auto_update": True, "source_url": "https://example.com/1"},
+        ]
+        ctx.library_sync.check_updates.return_value = {
+            "pending_chapters": 0,
+            "stories": [{"story_id": 1, "requires_full_update": True}],
+        }
+
+        await _run_auto_check(ctx)
+
+        ctx.library_sync.update_all.assert_called_once_with([1])
+        ctx.library_sync.refresh_covers.assert_not_called()
