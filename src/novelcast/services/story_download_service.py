@@ -349,7 +349,7 @@ class StoryDownloadService:
                         local_chapters,
                         local_latest,
                     )
-                    if not reconciled:
+                    if reconciled is None:
                         logger.error(
                             "Could not safely reconcile a shorter EPUB: story=%s "
                             "database_latest=%s parsed_count=%s source_latest=%s",
@@ -367,13 +367,22 @@ class StoryDownloadService:
                     parsed["chapters"] = reconciled
                     # A partial EPUB must not replace the library's existing EPUB.
                     parsed["source_file_path"] = None
-                    logger.warning(
-                        "Appending title-verified chapters from a shorter EPUB without replacing "
-                        "the stored EPUB: story=%s new_chapters=%s source_latest=%s",
-                        story_id,
-                        len(reconciled),
-                        expected_latest_number,
-                    )
+                    if reconciled:
+                        logger.warning(
+                            "Appending title-verified chapters from a shorter EPUB without replacing "
+                            "the stored EPUB: story=%s new_chapters=%s source_latest=%s",
+                            story_id,
+                            len(reconciled),
+                            expected_latest_number,
+                        )
+                    else:
+                        logger.info(
+                            "Shorter EPUB safely aligned but contains no chapters newer than the "
+                            "library: story=%s database_latest=%s parsed_count=%s",
+                            story_id,
+                            local_latest,
+                            parsed_count,
+                        )
 
             self._update_story_metadata(story_id, raw, parsed)
 
@@ -689,9 +698,10 @@ class StoryDownloadService:
         downloaded_chapters: list[dict],
         local_chapters: list[dict],
         local_latest: int,
-    ) -> list[dict]:
+    ) -> list[dict] | None:
         if not downloaded_chapters:
-            return []
+            logger.warning("Cannot reconcile shorter EPUB because it contains no parsed chapters")
+            return None
 
         local_titles: dict[str, list[int]] = {}
         for chapter in local_chapters:
@@ -711,19 +721,37 @@ class StoryDownloadService:
                 anchors.append((offset, matches[0]))
 
         if not offsets:
-            return []
+            logger.warning(
+                "Cannot reconcile shorter EPUB because no unique chapter-title anchors matched: "
+                "downloaded=%s local=%s",
+                len(downloaded_chapters),
+                len(local_chapters),
+            )
+            return None
 
         best_offset, anchor_count = max(offsets.items(), key=lambda item: item[1])
         if anchor_count < 3 or any(
             offset != best_offset and count == anchor_count for offset, count in offsets.items()
         ):
-            return []
+            logger.warning(
+                "Cannot reconcile shorter EPUB because title anchors do not establish a "
+                "consistent offset: anchors=%s offsets=%s",
+                anchor_count,
+                offsets,
+            )
+            return None
 
         matching_local_numbers = [
             local_number for offset, local_number in anchors if offset == best_offset
         ]
         if not matching_local_numbers or max(matching_local_numbers) < local_latest - 20:
-            return []
+            logger.warning(
+                "Cannot reconcile shorter EPUB because title anchors are too far behind the "
+                "library latest: nearest_anchor=%s database_latest=%s",
+                max(matching_local_numbers, default=None),
+                local_latest,
+            )
+            return None
 
         mapped_latest = downloaded_chapters[-1]["number"] + best_offset
         if mapped_latest <= local_latest:
@@ -736,7 +764,16 @@ class StoryDownloadService:
                 continue
             newer.append({**chapter, "number": number})
 
-        return newer if newer and newer[-1]["number"] == mapped_latest else []
+        if newer and newer[-1]["number"] == mapped_latest:
+            return newer
+
+        logger.warning(
+            "Cannot reconcile shorter EPUB because mapped chapter order is inconsistent: "
+            "mapped_latest=%s appended_latest=%s",
+            mapped_latest,
+            newer[-1]["number"] if newer else None,
+        )
+        return None
 
     def _online_chapter_numbers(self, raw: dict) -> list[int]:
         raw_metadata = raw.get("raw")

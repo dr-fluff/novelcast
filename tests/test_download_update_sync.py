@@ -444,6 +444,50 @@ class TestStoryDownloadService(unittest.TestCase):
         )
         self.assertIsNone(appended["source_file_path"])
 
+    def test_update_story_accepts_safely_aligned_shorter_epub_with_no_new_chapters(self):
+        story = {
+            "id": 115,
+            "source_url": "https://example.com/story",
+            "title": "Story",
+            "telegram_notifications": False,
+        }
+        local_chapters = [
+            {"chapter_number": number, "title": f"Chapter {number} - Title {number}"}
+            for number in range(1, 251)
+        ]
+        self.orchestrator.check_updates.return_value = {
+            "raw": {
+                "zchapters": [
+                    [number, {"title": f"Chapter {number} - Title {number}"}]
+                    for number in range(1, 16)
+                ]
+                + [[16, {"title": "Book 5 is out on Kindle Unlimited! (+quick update)"}]],
+            },
+        }
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 251))
+        self.pipeline.chapters_repo.get_by_story.return_value = local_chapters
+        self.orchestrator.download.return_value = {
+            "url": story["source_url"],
+            "title": "Story",
+            "file_path": "/downloads/fresh.epub",
+        }
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [
+                {"number": index, "title": f"Chapter {number} - Title {number}"}
+                for index, number in enumerate(range(243, 251), start=1)
+            ],
+        }
+
+        result = self.service.update_story(story)
+
+        self.assertEqual(result["new_chapters"], 0)
+        self.assertEqual(result["chapter_numbers"], [])
+        self.assertEqual(len(self.pipeline.append_calls), 1)
+        self.assertEqual(self.pipeline.append_calls[0][1]["chapters"], [])
+        self.assertIsNone(self.pipeline.append_calls[0][1]["source_file_path"])
+        self.assertEqual(self.pipeline.persist_calls, [])
+
     def test_check_story_updates_prefers_explicit_chapter_count(self):
         story = {"id": 105, "source_url": "https://example.com/story"}
         self.orchestrator.check_updates.return_value = {
