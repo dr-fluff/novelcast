@@ -348,7 +348,6 @@ class StoryDownloadService:
                         parsed.get("chapters", []),
                         local_chapters,
                         local_latest,
-                        expected_latest_number,
                     )
                     if not reconciled:
                         logger.error(
@@ -690,9 +689,8 @@ class StoryDownloadService:
         downloaded_chapters: list[dict],
         local_chapters: list[dict],
         local_latest: int,
-        expected_latest: int | None,
     ) -> list[dict]:
-        if not downloaded_chapters or expected_latest is None:
+        if not downloaded_chapters:
             return []
 
         local_titles: dict[str, list[int]] = {}
