@@ -2,12 +2,11 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import selectinload
 
 from novelcast.db.models.chapter import Chapter, ChapterFile
-from novelcast.db.models.story import Story
 from novelcast.db.repositories.base import BaseRepository
 from novelcast.utils.chapter_order import unique_chapters
 
@@ -57,17 +56,13 @@ class ChaptersRepository(BaseRepository):
                     Chapter.id,
                     Chapter.story_id,
                     Chapter.chapter_number,
+                    Chapter.label_number,
                     Chapter.title,
                     Chapter.created_at,
                 )
-                .join(Story, Story.id == Chapter.story_id)
                 .where(
                     Chapter.story_id == story_id,
                     Chapter.is_downloaded,
-                    or_(
-                        Story.latest_online_chapter.is_(None),
-                        Chapter.chapter_number <= Story.latest_online_chapter,
-                    ),
                 )
                 .order_by(Chapter.chapter_number)
             ).all()
@@ -76,6 +71,7 @@ class ChaptersRepository(BaseRepository):
                     "id": row.id,
                     "story_id": row.story_id,
                     "chapter_number": row.chapter_number,
+                    "label_number": row.label_number,
                     "title": row.title,
                     "url": None,
                     "file_path": None,
@@ -98,17 +94,13 @@ class ChaptersRepository(BaseRepository):
                     Chapter.id,
                     Chapter.story_id,
                     Chapter.chapter_number,
+                    Chapter.label_number,
                     Chapter.title,
                     Chapter.created_at,
                 )
-                .join(Story, Story.id == Chapter.story_id)
                 .where(
                     Chapter.story_id.in_(story_ids),
                     Chapter.is_downloaded,
-                    or_(
-                        Story.latest_online_chapter.is_(None),
-                        Chapter.chapter_number <= Story.latest_online_chapter,
-                    ),
                 )
                 .order_by(Chapter.story_id, Chapter.chapter_number)
             ).all()
@@ -117,6 +109,7 @@ class ChaptersRepository(BaseRepository):
                     "id": row.id,
                     "story_id": row.story_id,
                     "chapter_number": row.chapter_number,
+                    "label_number": row.label_number,
                     "title": row.title,
                     "url": None,
                     "file_path": None,
@@ -129,14 +122,19 @@ class ChaptersRepository(BaseRepository):
     def get_downloaded_ids(self, story_id: int) -> list[int]:
         with self.session_no_commit() as db:
             rows = db.execute(
-                select(Chapter.id, Chapter.chapter_number, Chapter.title)
+                select(Chapter.id, Chapter.chapter_number, Chapter.label_number, Chapter.title)
                 .where(
                     Chapter.story_id == story_id,
                     Chapter.is_downloaded,
                 )
             ).all()
             chapters = [
-                {"id": row.id, "chapter_number": row.chapter_number, "title": row.title}
+                {
+                    "id": row.id,
+                    "chapter_number": row.chapter_number,
+                    "label_number": row.label_number,
+                    "title": row.title,
+                }
                 for row in rows
             ]
             return [chapter["id"] for chapter in unique_chapters(chapters)]
@@ -166,11 +164,13 @@ class ChaptersRepository(BaseRepository):
         url: str | None,
         file_path: str | None = None,
         is_downloaded: int = 0,
+        label_number: str | None = None,
     ) -> int:
         with self.session() as db:
             chapter = Chapter(
                 story_id=story_id,
                 chapter_number=chapter_number,
+                label_number=label_number,
                 title=title,
                 url=url,
                 is_downloaded=bool(is_downloaded),
@@ -199,6 +199,7 @@ class ChaptersRepository(BaseRepository):
         url: str | None,
         file_path: str | None,
         is_downloaded: int,
+        label_number: str | None = None,
     ) -> int | None:
         with self.session() as db:
             chapter = None
@@ -229,6 +230,7 @@ class ChaptersRepository(BaseRepository):
                     chapter = Chapter(
                         story_id=story_id,
                         chapter_number=chapter_number,
+                        label_number=label_number,
                         title=title,
                         url=url,
                         is_downloaded=bool(is_downloaded),
@@ -237,6 +239,8 @@ class ChaptersRepository(BaseRepository):
                     db.flush()
             else:
                 chapter.chapter_number = chapter_number
+                if label_number is not None:
+                    chapter.label_number = label_number
                 chapter.title = title
                 chapter.is_downloaded = bool(is_downloaded)
 
@@ -336,6 +340,7 @@ def _to_dict(chapter: Chapter | None) -> dict | None:
         "id": chapter.id,
         "story_id": chapter.story_id,
         "chapter_number": chapter.chapter_number,
+        "label_number": chapter.label_number,
         "title": chapter.title,
         "url": chapter.url,
         "file_path": html_file.file_path if html_file else None,

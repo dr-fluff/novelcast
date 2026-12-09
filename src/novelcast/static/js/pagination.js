@@ -118,44 +118,18 @@ function createPaginator({ getItems, pagerEl, pageSize = PAGE_SIZE, renderPage =
     const storyId = list.dataset.storyId;
     let sortMode = document.querySelector('.story-page')?.dataset.chapterSort || 'asc';
 
-    function chapterOrderNumber(item) {
-        const title = String(item.title || '');
-        // Book/volume chapter labels commonly restart at one.  The stored
-        // number is a unique source-order index, so retain it for sorting.
-        if (/\b(?:book|volume|vol\.)\b.*?\bchapter\s*#?\s*\d+\b/i.test(title)) {
-            return Number(item.chapter_number) || 0;
-        }
-        const match = title.match(/\bchapter\s*#?\s*(\d+)\b/i);
-        return match ? Number(match[1]) : (Number(item.chapter_number) || 0);
-    }
-
     function chapterDisplayLabel(item) {
         const title = String(item.title || '');
         const match = title.match(/\b((?:book|volume|vol\.)\b.*?)(?:[:.,—–-]\s*|\s+)\b(chapter\s*#?\s*\d+)\b/i);
         if (match) return `${match[1].replace(/\bvol\./i, 'Volume')} · ${match[2]}`;
-        return `Chapter ${chapterOrderNumber(item)}`;
+        const labelTitle = title.replace(/\[[^\]]*\]/g, '');
+        const chapterNumber = item.label_number || labelTitle.match(/\bchapter\s*#?\s*(\d+(?:\.\d+)*)\b/i)?.[1];
+        return `Chapter ${chapterNumber || (Number(item.chapter_number) || 0)}`;
     }
 
     function sortedItems() {
-        const uniqueByTitle = new Map();
-        [...chapterData]
-            .sort((a, b) => chapterOrderNumber(a) - chapterOrderNumber(b))
-            .forEach((item) => {
-                const title = String(item.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
-                if (!title || !uniqueByTitle.has(title)) {
-                    if (title) uniqueByTitle.set(title, item);
-                }
-            });
-
-        const unique = [...chapterData].filter((item) => {
-            const title = String(item.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
-            return !title || uniqueByTitle.get(title) === item;
-        });
-
-        return unique.sort((a, b) => {
-            const difference = chapterOrderNumber(a) - chapterOrderNumber(b);
-            return sortMode === 'desc' ? -difference : difference;
-        });
+        const ordered = [...chapterData];
+        return sortMode === 'desc' ? ordered.reverse() : ordered;
     }
 
     function renderChapter(item) {

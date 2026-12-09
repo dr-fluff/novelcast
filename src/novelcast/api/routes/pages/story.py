@@ -69,6 +69,7 @@ def story(
             {
                 "id": chapter["id"],
                 "chapter_number": chapter["chapter_number"],
+                "label_number": chapter.get("label_number"),
                 "title": chapter.get("title"),
                 "created_at": chapter["created_at"].isoformat() if chapter.get("created_at") else None,
             }

@@ -1,17 +1,31 @@
 import re
 
 _CHAPTER_NUMBER_RE = re.compile(r"(?i)\bchapter\s*#?\s*(\d+(?:\.\d+)*)\b")
-# A chapter number may restart for every book/volume.  In that case the
-# persisted number is the parser's unique spine/source index and is the only
-# unambiguous ordering key.  Do not let the repeated author-facing label
-# reorder Book 2, Chapter 1 before Book 1, Chapter 2.
+# Before captured labels were stored, book/volume titles fell back to the
+# unique spine index because their author-facing labels can restart.
 _BOOK_CHAPTER_RE = re.compile(
     r"(?i)\b(?:book|volume|vol\.)\b.*?\bchapter\s*#?\s*\d+\b"
 )
+_BRACKETED_LABEL_RE = re.compile(r"\[[^\]]*\]")
+_PART_NUMBER_RE = re.compile(r"(?i)\bpart\s*(\d+)\b")
+
+
+def _ordering_title(chapter: dict) -> str:
+    title = str(chapter.get("title") or "")
+    return _BRACKETED_LABEL_RE.sub("", title)
 
 
 def chapter_order_number(chapter: dict) -> int | float:
-    title = chapter.get("title") or ""
+    sequence_number = chapter.get("chapter_number")
+    if sequence_number is not None:
+        return int(sequence_number)
+
+    label_number = chapter.get("label_number")
+    if label_number is not None and re.fullmatch(r"\d+(?:\.\d+)*", str(label_number).strip()):
+        value = str(label_number).strip()
+        return float(value) if "." in value else int(value)
+
+    title = _ordering_title(chapter)
     if _BOOK_CHAPTER_RE.search(str(title)):
         return int(chapter.get("chapter_number") or 0)
     match = _CHAPTER_NUMBER_RE.search(str(title))
@@ -26,15 +40,14 @@ def normalized_title(chapter: dict) -> str:
 
 
 def _chapter_sort_key(chapter: dict) -> tuple:
-    title = chapter.get("title") or ""
-    if _BOOK_CHAPTER_RE.search(str(title)):
-        return (1, int(chapter.get("chapter_number") or 0))
-
-    match = _CHAPTER_NUMBER_RE.search(str(title))
-    if match:
-        parts = tuple(int(part) for part in match.group(1).split("."))
-        return (2, *parts)
-    return (2, int(chapter.get("chapter_number") or 0))
+    title = _ordering_title(chapter)
+    part_match = _PART_NUMBER_RE.search(str(title))
+    part_number = int(part_match.group(1)) if part_match else 0
+    return (
+        int(chapter.get("chapter_number") or 0),
+        part_number,
+        int(chapter.get("id") or 0),
+    )
 
 
 def unique_chapters(chapters: list[dict]) -> list[dict]:
@@ -50,8 +63,8 @@ def unique_chapters(chapters: list[dict]) -> list[dict]:
             canonical_by_title[title] = chapter
             continue
 
-        title_number = chapter_order_number(chapter)
-        current_title_number = chapter_order_number(current)
+        title_number = _chapter_label_number(chapter)
+        current_title_number = _chapter_label_number(current)
         current_stored = int(current.get("chapter_number") or 0)
         stored = int(chapter.get("chapter_number") or 0)
 
@@ -65,6 +78,19 @@ def unique_chapters(chapters: list[dict]) -> list[dict]:
 
     untitled = [chapter for chapter in chapters if not normalized_title(chapter)]
     return sorted([*canonical_by_title.values(), *untitled], key=_chapter_sort_key)
+
+
+def _chapter_label_number(chapter: dict) -> int | float:
+    label_number = chapter.get("label_number")
+    if label_number is not None and re.fullmatch(r"\d+(?:\.\d+)*", str(label_number).strip()):
+        value = str(label_number).strip()
+        return float(value) if "." in value else int(value)
+
+    match = _CHAPTER_NUMBER_RE.search(_ordering_title(chapter))
+    if match:
+        value = match.group(1)
+        return float(value) if "." in value else int(value)
+    return int(chapter.get("chapter_number") or 0)
 
 
 def get_adjacent_chapter_ids(

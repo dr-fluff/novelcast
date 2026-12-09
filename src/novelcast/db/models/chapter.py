@@ -28,6 +28,7 @@ class Chapter(Base):
     story_id: Mapped[int] = mapped_column(Integer, ForeignKey("stories.id", ondelete="CASCADE"), nullable=False)
 
     chapter_number: Mapped[int] = mapped_column(Integer, nullable=False)  # online index (1..N)
+    label_number: Mapped[str | None] = mapped_column(String)
     title: Mapped[str | None] = mapped_column(String)
     url: Mapped[str | None] = mapped_column(String, unique=True)  # stable scrape key
 

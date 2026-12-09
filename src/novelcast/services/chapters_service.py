@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from novelcast.utils.chapter_labels import extract_chapter_label
+
 
 class ChaptersService:
     def __init__(self, repo, chapter_filter=None):
@@ -67,8 +69,8 @@ class ChaptersService:
         # Compile patterns once
         compiled = [re.compile(p, re.IGNORECASE) for p in patterns]
 
-        # Return chapters that match any pattern
-        return [ch for ch in chapters if any(r.search(ch.get("title", "")) for r in compiled)]
+        filtered = [ch for ch in chapters if any(r.search(ch.get("title", "")) for r in compiled)]
+        return self._add_label_numbers(filtered, compiled)
 
     def list_by_stories_filtered(self, story_ids: list[int]) -> dict[int, list[dict]]:
         """Bulk variant of list_by_story_filtered() for many stories at once.
@@ -102,5 +104,14 @@ class ChaptersService:
         grouped: dict[int, list[dict]] = {}
         for ch in chapters:
             if any(r.search(ch.get("title", "")) for r in compiled):
+                if ch.get("label_number") is None:
+                    ch["label_number"] = extract_chapter_label(ch.get("title"), compiled)
                 grouped.setdefault(ch["story_id"], []).append(ch)
         return grouped
+
+    @staticmethod
+    def _add_label_numbers(chapters: list[dict], patterns: list[re.Pattern]) -> list[dict]:
+        for chapter in chapters:
+            if chapter.get("label_number") is None:
+                chapter["label_number"] = extract_chapter_label(chapter.get("title"), patterns)
+        return chapters

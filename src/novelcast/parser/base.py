@@ -9,6 +9,7 @@ class Chapter(TypedDict):
     title: str
     content: str
     url: NotRequired[str | None]
+    label_number: NotRequired[str | None]
 
 
 class Story(TypedDict):

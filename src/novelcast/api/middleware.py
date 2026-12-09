@@ -84,11 +84,13 @@ class AuthMiddleware:
         session_token = session_cookie.value if session_cookie else None
 
         user = None
+        session_user_id = None
 
         try:
             if session_token:
                 user_id = decode_session_token(session_token)
                 if user_id:
+                    session_user_id = user_id
                     auth_service = scope["app"].state.auth
                     user = auth_service.get_user_by_id(user_id)
 
@@ -103,6 +105,7 @@ class AuthMiddleware:
 
         state = scope.setdefault("state", {})
         state["user"] = user
+        state["session_user_id"] = session_user_id
 
         # logged-in users should not see auth pages (except logout)
         if user and path in self.PUBLIC_PATHS and path not in self.ALWAYS_ACCESSIBLE:

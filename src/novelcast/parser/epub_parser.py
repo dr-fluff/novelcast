@@ -8,6 +8,7 @@ from zipfile import ZipFile
 from bs4 import BeautifulSoup, Tag
 
 from novelcast.parser.base import BaseParser, Chapter, Story
+from novelcast.utils.chapter_labels import extract_chapter_label
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +123,7 @@ class EpubParser(BaseParser):
                         "number": number,
                         "title": title or f"Chapter {number}",
                         "content": content,
+                        "label_number": extract_chapter_label(title, self._patterns),
                     }
                 )
 
@@ -284,24 +286,9 @@ class EpubParser(BaseParser):
         return title, content
 
     def _parse_chapter_number(self, title: str) -> int | None:
-        """Return an integer label matched by a configured pattern.
-
-        EPUB extraction deliberately does not use this value as its internal
-        chapter index: author-facing labels may be decimal or non-contiguous.
-        """
-        if not title:
-            return None
-
-        # Try to extract a number from any of the chapter patterns
-        for compiled_pattern in self._patterns:
-            match = compiled_pattern.search(title)
-            if match and match.groups():
-                try:
-                    return int(match.group(1))
-                except (IndexError, ValueError):
-                    pass
-
-        return None
+        """Return an integer label matched by a configured pattern."""
+        label = extract_chapter_label(title, self._patterns)
+        return int(label) if label and label.isdigit() else None
 
     def _validate_epub(self, epub: ZipFile, epub_path: Path) -> None:
         """Basic EPUB integrity checks."""

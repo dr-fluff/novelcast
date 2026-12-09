@@ -468,6 +468,7 @@ class AppContext:
             stories_repo=self.stories_repo,
             settings_service=self.settings,
             notifier=self.emit,
+            chapter_filter=self.chapter_filter,
         )
 
         self.library_sync = LibrarySyncService(

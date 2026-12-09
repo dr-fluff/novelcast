@@ -341,6 +341,7 @@ class StoryPipeline:
             chapter_url,
             str(path),
             1,
+            ch.get("label_number"),
         )
         if self.files_repo:
             self.files_repo.register_story_file(

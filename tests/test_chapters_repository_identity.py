@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from novelcast.db.base import Base
@@ -80,6 +80,7 @@ def test_upsert_same_chapter_does_not_duplicate_file_records(tmp_path):
     finally:
         Base.metadata.drop_all(engine)
         engine.dispose()
+
 
 
 def test_upsert_refreshes_html_file_timestamp_when_reusing_file(tmp_path):
@@ -179,7 +180,7 @@ def test_upsert_does_not_move_chapter_on_url_conflict(tmp_path):
         engine.dispose()
 
 
-def test_downloaded_listing_excludes_legacy_rows_beyond_latest_online():
+def test_downloaded_listing_excludes_rows_not_marked_downloaded():
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
@@ -209,7 +210,7 @@ def test_downloaded_listing_excludes_legacy_rows_beyond_latest_online():
                     chapter_number=529,
                     title="The Path of Ascension Chapter 529",
                     url="https://example.com/story#chapter-529",
-                    is_downloaded=True,
+                    is_downloaded=False,
                 ),
             ])
             db.commit()
@@ -218,6 +219,83 @@ def test_downloaded_listing_excludes_legacy_rows_beyond_latest_online():
 
         assert [chapter["chapter_number"] for chapter in chapters] == [198]
         assert chapters[0]["title"] == "The Path of Ascension Chapter 537"
+    finally:
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_downloaded_listing_keeps_downloaded_chapters_beyond_incomplete_online_listing():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    repo = ChaptersRepository(Session)
+
+    try:
+        with Session() as db:
+            story = Story(
+                title="Test story",
+                story_site_id="test-story-incomplete-online",
+                source_url="https://example.com/incomplete-story",
+                latest_online_chapter=16,
+                latest_downloaded_chapter=103,
+            )
+            db.add(story)
+            db.flush()
+            story_id = story.id
+            db.add_all(
+                [
+                    Chapter(
+                        story_id=story_id,
+                        chapter_number=number,
+                        title=f"Chapter {number}",
+                        url=f"https://example.com/incomplete-story#chapter-{number}",
+                        is_downloaded=True,
+                    )
+                    for number in (8, 103, 250)
+                ]
+            )
+            db.commit()
+
+        chapters = repo.get_downloaded_listing(story_id)
+
+        assert [chapter["chapter_number"] for chapter in chapters] == [8, 103, 250]
+    finally:
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_bulk_downloaded_listing_keeps_downloaded_chapters_beyond_incomplete_online_listing():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    repo = ChaptersRepository(Session)
+
+    try:
+        with Session() as db:
+            story = Story(
+                title="Test story",
+                story_site_id="test-story-bulk-incomplete-online",
+                source_url="https://example.com/bulk-incomplete-story",
+                latest_online_chapter=16,
+                latest_downloaded_chapter=103,
+            )
+            db.add(story)
+            db.flush()
+            story_id = story.id
+            db.add(
+                Chapter(
+                    story_id=story_id,
+                    chapter_number=250,
+                    title="Chapter 250",
+                    url="https://example.com/bulk-incomplete-story#chapter-250",
+                    is_downloaded=True,
+                )
+            )
+            db.commit()
+
+        chapters = repo.get_downloaded_listing_for_stories([story_id])
+
+        assert [chapter["chapter_number"] for chapter in chapters] == [250]
     finally:
         Base.metadata.drop_all(engine)
         engine.dispose()

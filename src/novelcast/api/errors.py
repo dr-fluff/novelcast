@@ -5,8 +5,8 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as HTTPException
 
-from novelcast.core.template_names import TemplateNames
 from novelcast.core.template_context import TemplateContext as ContextKey
+from novelcast.core.template_names import TemplateNames
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +80,9 @@ async def http_exception_handler(
     exc: HTTPException,
 ):
     message = exc.detail or "HTTP Error"
+    user = getattr(request.state, "user", None)
+    session_user_id = getattr(request.state, "session_user_id", None)
+    client = request.client
 
     logger.warning(
         "HTTP exception occurred",
@@ -89,6 +92,9 @@ async def http_exception_handler(
                 "message": message,
                 "path": request.url.path,
                 "method": request.method,
+                "ip_address": client.host if client else None,
+                "user_id": user.get("id") if user else session_user_id,
+                "username": user.get("username") if user else None,
             }
         },
     )
