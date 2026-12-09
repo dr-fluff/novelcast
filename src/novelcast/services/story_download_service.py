@@ -680,7 +680,10 @@ class StoryDownloadService:
 
     @staticmethod
     def _normalize_chapter_identity(title: str | None) -> str:
-        return re.sub(r"[\W_]+", " ", title or "").strip().casefold()
+        normalized = StoryDownloadService._normalize_chapter_title(title)
+        if not normalized:
+            normalized = title or ""
+        return re.sub(r"[\W_]+", " ", normalized).strip().casefold()
 
     def _reconcile_newer_source_chapters(
         self,

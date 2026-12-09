@@ -358,6 +358,47 @@ class TestStoryDownloadService(unittest.TestCase):
         )
         self.assertIsNone(appended["source_file_path"])
 
+    def test_update_story_aligns_shorter_epub_with_different_chapter_number_formatting(self):
+        story = {
+            "id": 113,
+            "source_url": "https://example.com/story",
+            "title": "Story",
+            "telegram_notifications": False,
+        }
+        source_labels = list(range(617, 735))
+        local_chapters = [
+            {"chapter_number": number, "title": f"Chapter {number} - Title {number}"}
+            for number in range(1, 716)
+        ]
+        self.orchestrator.check_updates.return_value = {
+            "numChapters": 119,
+            "raw": {"zchapters": [[119, {"title": "Chapter 734 - Title 734"}]]},
+        }
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 716))
+        self.pipeline.chapters_repo.get_by_story.return_value = local_chapters
+        self.orchestrator.download.return_value = {
+            "url": story["source_url"],
+            "title": "Story",
+            "file_path": "/downloads/fresh.epub",
+        }
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [
+                {"number": index, "title": f"{number}: Title {number}"}
+                for index, number in enumerate(source_labels, start=1)
+            ],
+        }
+
+        result = self.service.update_story(story)
+
+        self.assertEqual(result["chapter_numbers"], list(range(716, 735)))
+        appended = self.pipeline.append_calls[0][1]
+        self.assertEqual(
+            [chapter["number"] for chapter in appended["chapters"]],
+            list(range(716, 735)),
+        )
+        self.assertIsNone(appended["source_file_path"])
+
     def test_check_story_updates_prefers_explicit_chapter_count(self):
         story = {"id": 105, "source_url": "https://example.com/story"}
         self.orchestrator.check_updates.return_value = {
