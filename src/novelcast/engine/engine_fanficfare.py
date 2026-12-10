@@ -126,6 +126,34 @@ class FanFicFareEngine(StoryEngine):
             raw=raw,
         )
 
+    def fetch_chapter_range(self, url: str, start: int, end: int, progress_callback=None) -> dict:
+        if start < 1 or end < start:
+            raise ValueError(f"Invalid FanFicFare chapter range: {start}-{end}")
+
+        staging_dir = Path(tempfile.mkdtemp(prefix=".fanficfare-range-", dir=self.download_dir))
+        ranged_url = f"{url}[{start}-{end}]"
+        try:
+            config_path = self.config_service.write_config()
+            raw = self._run_fanficfare(
+                ranged_url,
+                config_path,
+                progress_callback=progress_callback,
+                working_dir=staging_dir,
+            )
+            return make_result(
+                title=raw.get(FFF_TITLE),
+                author=raw.get(FFF_AUTHOR),
+                url=url,
+                file_path=self._extract_epub_path(raw, output_dir=staging_dir),
+                chapters=self._extract_chapter_details(raw),
+                format=FORMAT_EPUB,
+                story_site_id=self._extract_story_site_id(url, raw),
+                raw=raw,
+            )
+        except Exception:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+
     def update_epub(self, url: str, existing_epub: str | Path, progress_callback=None) -> dict:
         existing_path = Path(existing_epub).resolve()
         if not existing_path.is_file():
@@ -273,7 +301,15 @@ class FanFicFareEngine(StoryEngine):
             )
             raise ProxyUnavailableError(message) from exc
 
-    def _run_fanficfare(self, url, config_path, progress_callback=None, extra_flags=None, input_path=None):
+    def _run_fanficfare(
+        self,
+        url,
+        config_path,
+        progress_callback=None,
+        extra_flags=None,
+        input_path=None,
+        working_dir=None,
+    ):
 
         self._ensure_proxy_available(url, config_path)
 
@@ -299,7 +335,7 @@ class FanFicFareEngine(StoryEngine):
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=str(self.download_dir),
+            cwd=str(Path(working_dir).resolve() if working_dir else self.download_dir),
             bufsize=0,
         )
 
@@ -479,10 +515,11 @@ class FanFicFareEngine(StoryEngine):
 
         return re.sub(r"<.*?>", "", text)
 
-    def _extract_epub_path(self, raw: dict) -> str:
+    def _extract_epub_path(self, raw: dict, output_dir: Path | None = None) -> str:
+        output_dir = output_dir or self.download_dir
         for key in (FFF_OUTPUT_FILENAME, FFF_OUTFILE, FFF_FILENAME):
             if raw.get(key):
-                return str((self.download_dir / raw[key]).resolve())
+                return str((output_dir / raw[key]).resolve())
         logger.error("No epub path in raw keys=%s", list(raw.keys()))
         raise RuntimeError("Missing epub output path")
 

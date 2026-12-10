@@ -160,6 +160,9 @@ class LibrarySyncService:
 
             payload = {
                 "status": "finished",
+                "story_ids": story_ids,
+                "story_title": stories[0].get("title") if len(story_ids or []) == 1 and len(stories) == 1 else None,
+                "failed_stories": len(failures),
                 "stories_checked": checked,
                 "stories_updated": updated,
                 "new_chapters": new_chapters,

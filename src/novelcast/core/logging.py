@@ -232,7 +232,8 @@ def setup_logging(cfg: LogConfig | None = None) -> None:
                 pass
     root.handlers = handlers
 
-    for name in cfg.noisy_loggers:
+    noisy_loggers = set(cfg.noisy_loggers) | {"urllib3"}
+    for name in noisy_loggers:
         lg = logging.getLogger(name)
         lg.setLevel(logging.WARNING)
         lg.propagate = False

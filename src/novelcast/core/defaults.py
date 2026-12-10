@@ -319,6 +319,7 @@ LIBRARY_DEFAULTS = {
 # ─────────────────────────────
 
 DOWNLOADS_PATH = "path"
+DOWNLOADS_CHAPTER_BATCH_SIZE = "chapter_batch_size"
 
 DOWNLOAD_DEFAULTS = {
     DOWNLOADS_PATH: {
@@ -326,6 +327,18 @@ DOWNLOAD_DEFAULTS = {
         KEY_DESCRIPTION: "Default download path for novels",
         KEY_DEFAULT: "downloads",
         KEY_LABEL: "Download path",
+    },
+    DOWNLOADS_CHAPTER_BATCH_SIZE: {
+        KEY_TYPE: TYPE_NUMBER,
+        KEY_DESCRIPTION: (
+            "Maximum chapters fetched per FanFicFare update batch; completed batches are saved before the next "
+            "batch. The stored full EPUB remains unchanged by range updates. Set to 1 to fetch one chapter at a time."
+        ),
+        KEY_DEFAULT: 100,
+        KEY_MIN: 1,
+        KEY_MAX: 500,
+        KEY_STEP: 1,
+        KEY_LABEL: "FanFicFare update batch size",
     },
 }
 
@@ -664,7 +677,7 @@ LOGGING_DEFAULTS = {
             '"websockets.client","uvicorn","uvicorn.access",'
             '"uvicorn.protocols","uvicorn.protocols.websockets",'
             '"uvicorn.protocols.websockets.websockets_impl",'
-            '"asyncio","httpx","httpcore","multipart","python_multipart","starlette"]'
+            '"asyncio","httpx","httpcore","urllib3","multipart","python_multipart","starlette"]'
         ),
         KEY_LABEL: "Suppressed loggers (JSON)",
     },

@@ -100,19 +100,32 @@ class FilesRepository(BaseRepository):
         self.register_story_file(story["id"], path, "metadata")
 
     def catalog_existing_story_files(self) -> int:
-        """Register managed files already present without scanning unrelated files."""
+        """Register managed files already present without scanning unrelated files.
+
+        Rows are cached by (story_id, file_path) for the whole run so the same
+        path appearing twice (e.g. two chapters pointing at one file) never
+        produces a second INSERT. The first occurrence wins.
+        """
         registered = 0
         with self.session() as db:
+            cache: dict[tuple[int, str], StoryFile] = {
+                (row.story_id, row.file_path): row for row in db.scalars(select(StoryFile)).all()
+            }
+            seen: set[tuple[int, str]] = set()
+
             stories = db.scalars(select(Story)).all()
             chapter_files = db.execute(
                 select(ChapterFile, Story.id)
                 .join(Chapter, Chapter.id == ChapterFile.chapter_id)
                 .join(Story, Story.id == Chapter.story_id)
+                .order_by(ChapterFile.chapter_id, ChapterFile.id)
             ).all()
 
             for chapter_file, story_id in chapter_files:
                 registered += self._catalog_path(
                     db,
+                    cache,
+                    seen,
                     story_id,
                     chapter_file.file_path,
                     "chapter",
@@ -137,6 +150,8 @@ class FilesRepository(BaseRepository):
                 for path, kind in known_assets:
                     registered += self._catalog_path(
                         db,
+                        cache,
+                        seen,
                         story.id,
                         str(path),
                         kind,
@@ -148,6 +163,8 @@ class FilesRepository(BaseRepository):
     def _catalog_path(
         self,
         db,
+        cache: dict[tuple[int, str], StoryFile],
+        seen: set[tuple[int, str]],
         story_id: int,
         file_path: str,
         kind: str,
@@ -155,12 +172,24 @@ class FilesRepository(BaseRepository):
         chapter_id: int | None = None,
     ) -> int:
         path = Path(file_path)
+        key = (story_id, str(path))
+        if key in seen:
+            logger.warning(
+                "Skipping duplicate catalog entry for story %s: %s (chapter_id=%s, kind=%s)",
+                story_id,
+                path,
+                chapter_id,
+                kind,
+            )
+            return 0
+
         try:
             stat = path.stat()
         except OSError:
             logger.warning("Could not catalog managed story file %s", path, exc_info=True)
             return 0
 
+        seen.add(key)
         self._upsert(
             db,
             story_id,
@@ -170,6 +199,7 @@ class FilesRepository(BaseRepository):
             stat.st_size,
             datetime.fromtimestamp(stat.st_mtime, UTC).replace(tzinfo=None),
             chapter_id,
+            cache=cache,
         )
         return 1
 
@@ -183,16 +213,23 @@ class FilesRepository(BaseRepository):
         size_bytes: int,
         modified_at: datetime,
         chapter_id: int | None,
+        cache: dict[tuple[int, str], StoryFile] | None = None,
     ) -> None:
-        row = db.scalars(
-            select(StoryFile).where(
-                StoryFile.story_id == story_id,
-                StoryFile.file_path == file_path,
-            )
-        ).first()
+        key = (story_id, file_path)
+        if cache is not None:
+            row = cache.get(key)
+        else:
+            row = db.scalars(
+                select(StoryFile).where(
+                    StoryFile.story_id == story_id,
+                    StoryFile.file_path == file_path,
+                )
+            ).first()
         if row is None:
             row = StoryFile(story_id=story_id, file_path=file_path)
             db.add(row)
+            if cache is not None:
+                cache[key] = row
         row.kind = kind
         row.format = file_format
         row.size_bytes = size_bytes

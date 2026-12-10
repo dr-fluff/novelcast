@@ -13,9 +13,18 @@ def downloaded_epub_missing_latest_chapter(downloaded: int, expected: int) -> st
 
 def shorter_epub_could_not_be_aligned() -> str:
     return (
-        "The fresh EPUB has fewer parsed chapters than the library, "
+        "The updated EPUB has fewer parsed chapters than the library, "
         "and its chapter titles could not be safely aligned. "
         f"{_PRESERVED_CHAPTERS_SUFFIX}"
+    )
+
+
+def chapter_batch_count_mismatch(start: int, end: int, parsed_count: int) -> str:
+    expected_count = end - start + 1
+    return (
+        f"FanFicFare returned {parsed_count} parsed chapters for range {start}-{end} "
+        f"(expected {expected_count}); the range could not be safely aligned. "
+        "Previously completed batches remain saved."
     )
 
 
