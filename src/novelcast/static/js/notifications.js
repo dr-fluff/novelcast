@@ -2,11 +2,37 @@
 
 const activeNotifications = new Map();
 const dismissedNotificationIds = new Set();
-const hiddenJobIds = new Set();
 let isIntentionalClose = false;
 
 function isStoryOperationJob(jobId) {
     return jobId?.startsWith('download-') || /^update-\d+-/.test(jobId || '');
+}
+
+function storyOperationNotificationId(jobId) {
+    if (jobId?.startsWith('download-')) return `download-${jobId}`;
+    const updateMatch = /^update-(\d+)-/.exec(jobId || '');
+    return updateMatch ? `sync-${updateMatch[1]}` : jobId;
+}
+
+function storyOperationJobMessage(payload) {
+    const operation = payload.job_id.startsWith('download-') ? 'Adding' : 'Updating';
+    const labelTitle = new RegExp(`^${operation} ['"](.+?)['"]$`).exec(payload.label || '');
+    const progressTitle = new RegExp(`^${operation} ['"](.+?)['"](?:…|\\.\\.\\.)?$`).exec(payload.message || '');
+    const title = labelTitle?.[1] || progressTitle?.[1];
+
+    if (title) {
+        const progressMatchesTitle = progressTitle?.[1] === title;
+        const after = progressMatchesTitle
+            ? payload.message.endsWith('…') || payload.message.endsWith('...')
+                ? '…'
+                : ''
+            : payload.message && payload.message !== payload.label
+              ? `: ${payload.message}`
+              : '…';
+        return storyMessage(`${operation} `, title, after);
+    }
+
+    return payload.message || payload.label || `${operation} story…`;
 }
 
 function ensureNotificationContainer() {
@@ -152,9 +178,18 @@ function buildNotification(payload) {
 
     switch (payload.type) {
         case 'job:start':
-            if (payload.label?.startsWith("Adding '") || payload.label?.startsWith("Updating '")) {
-                hiddenJobIds.add(payload.job_id);
-                return null;
+            if (isStoryOperationJob(payload.job_id)) {
+                return {
+                    message: storyOperationJobMessage(payload),
+                    type: 'info',
+                    timeout: 0,
+                    options: {
+                        id: storyOperationNotificationId(payload.job_id),
+                        persistent: true,
+                        indeterminate: true,
+                        resetDismissal: true,
+                    },
+                };
             }
             return {
                 message: payload.label,
@@ -168,9 +203,19 @@ function buildNotification(payload) {
                 },
             };
         case 'job:progress':
-            if (hiddenJobIds.has(payload.job_id) || isStoryOperationJob(payload.job_id)) {
-                hiddenJobIds.add(payload.job_id);
-                return null;
+            if (isStoryOperationJob(payload.job_id)) {
+                const completed = payload.progress === 100;
+                return {
+                    message: storyOperationJobMessage(payload),
+                    type: completed ? 'success' : 'info',
+                    timeout: completed ? 5000 : 0,
+                    options: {
+                        id: storyOperationNotificationId(payload.job_id),
+                        persistent: !completed,
+                        progress: payload.progress,
+                        indeterminate: !completed && payload.progress == null,
+                    },
+                };
             }
             return {
                 message: payload.message,
@@ -184,7 +229,7 @@ function buildNotification(payload) {
                 },
             };
         case 'job:done':
-            if (hiddenJobIds.delete(payload.job_id) || isStoryOperationJob(payload.job_id)) return null;
+            if (isStoryOperationJob(payload.job_id)) return null;
             return {
                 message: `${payload.label} complete`,
                 type: 'success',
@@ -192,7 +237,17 @@ function buildNotification(payload) {
                 options: { id: payload.job_id },
             };
         case 'job:error':
-            if (hiddenJobIds.delete(payload.job_id) || isStoryOperationJob(payload.job_id)) return null;
+            if (isStoryOperationJob(payload.job_id)) {
+                return {
+                    message: `${payload.label || 'Story operation'} failed: ${payload.error || 'unknown error'}`,
+                    type: 'error',
+                    timeout: 0,
+                    options: {
+                        id: storyOperationNotificationId(payload.job_id),
+                        persistent: true,
+                    },
+                };
+            }
             return {
                 message: `${payload.label} failed: ${payload.error || 'unknown error'}`,
                 type: 'error',

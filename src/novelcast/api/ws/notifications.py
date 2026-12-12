@@ -46,10 +46,12 @@ class ConnectionManager:
 
     async def _job_update(self, job_id: str, event_type: str, payload: dict):
         """Update a job's stored state and broadcast."""
-        message = {"type": event_type, "payload": {"job_id": job_id, **payload}}
+        previous = self._active_jobs.get(job_id, {}).get("payload", {})
+        current_payload = {**previous, **payload, "job_id": job_id}
+        message = {"type": event_type, "payload": current_payload}
         if job_id in self._active_jobs:
             self._active_jobs[job_id] = message
-        await self.broadcast(event_type, {"job_id": job_id, **payload})
+        await self.broadcast(event_type, current_payload)
 
     async def _job_finish(self, job_id: str, event_type: str, payload: dict, linger_seconds: int = 5):
         """Broadcast completion, then remove job after a short linger so late-reconnects still see it."""

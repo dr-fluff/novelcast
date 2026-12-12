@@ -67,14 +67,14 @@ class TestStoryDownloadService(unittest.TestCase):
             "title": "Existing Story",
         }
 
-        story_id = self.service.add_story("https://example.com/story")
+        story_id = self.service.add_story("https://example.com/story", download_id="download-test")
 
         self.assertEqual(story_id, 123)
         self.orchestrator.download.assert_not_called()
         self.notifier.assert_any_call(
             "download_finished",
             {
-                "download_id": unittest.mock.ANY,
+                "download_id": "download-test",
                 "story_id": 123,
                 "title": "Existing Story",
             },

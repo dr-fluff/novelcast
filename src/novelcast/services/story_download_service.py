@@ -112,6 +112,7 @@ class StoryDownloadService:
         story_match: str | None = None,
         content_source: str | None = None,
         filename_pattern: str | None = None,
+        download_id: str | None = None,
     ):
         logger.debug("Story download requested of URL: %s", url)
         if selected_chapters:
@@ -120,7 +121,7 @@ class StoryDownloadService:
             logger.debug("Filtering by regex: %s", story_match)
 
         normalized_url = normalize_story_url(url)
-        download_id = str(uuid.uuid4())
+        download_id = download_id or str(uuid.uuid4())
         self._emit(
             "download_started",
             {keys.KEY_DOWNLOAD_ID: download_id, keys.KEY_SOURCE_URL: normalized_url},
