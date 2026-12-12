@@ -1,3 +1,5 @@
+# novelcast/utils/chapter_labels.py
+
 import re
 from collections.abc import Iterable
 from re import Pattern

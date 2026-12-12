@@ -906,6 +906,33 @@ class StoryDownloadService:
             if number is not None and title:
                 local_titles.setdefault(title, []).append(number)
 
+        # First pass: only titles that identify exactly one local chapter.
+        unique_titles = {title: numbers for title, numbers in local_titles.items() if len(numbers) == 1}
+        reconciled = self._reconcile_by_title_anchors(downloaded_chapters, unique_titles, local_latest)
+        if reconciled is not None:
+            return reconciled
+
+        # Second pass: a library can hold the same chapter title more than once
+        # (for example after an earlier re-import numbered the whole EPUB by
+        # position, next to rows numbered by chapter label).  Such titles are
+        # ambiguous, so the first pass ignores them.  Retry using the
+        # highest-numbered copy of each title; the anchor voting below still
+        # requires a consistent offset near the library's latest chapter.
+        if any(len(numbers) > 1 for numbers in local_titles.values()):
+            newest_copy = {title: [max(numbers)] for title, numbers in local_titles.items()}
+            logger.info(
+                "Retrying shorter EPUB alignment using the highest-numbered copy of duplicated chapter titles"
+            )
+            return self._reconcile_by_title_anchors(downloaded_chapters, newest_copy, local_latest)
+
+        return None
+
+    def _reconcile_by_title_anchors(
+        self,
+        downloaded_chapters: list[dict],
+        local_titles: dict[str, list[int]],
+        local_latest: int,
+    ) -> list[dict] | None:
         offsets: dict[int, int] = {}
         anchors: list[tuple[int, int]] = []
         for chapter in downloaded_chapters:
@@ -920,7 +947,7 @@ class StoryDownloadService:
             logger.warning(
                 "Cannot reconcile shorter EPUB because no unique chapter-title anchors matched: downloaded=%s local=%s",
                 len(downloaded_chapters),
-                len(local_chapters),
+                len(local_titles),
             )
             return None
 
