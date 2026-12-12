@@ -29,6 +29,23 @@ class StoryDownloadOrchestrator:
 
         return engine.fetch(url, **kwargs)
 
+    def supports_chapter_ranges(self, url: str) -> bool:
+        engine = self.selector.get_engine(url)
+        return callable(getattr(engine, "fetch_chapter_range", None))
+
+    def download_chapter_range(
+        self,
+        url: str,
+        start: int,
+        end: int,
+        progress_callback=None,
+    ) -> dict:
+        engine = self.selector.get_engine(url)
+        fetch_range = getattr(engine, "fetch_chapter_range", None)
+        if not callable(fetch_range):
+            raise NotImplementedError(f"{engine.__class__.__name__} does not support chapter-range downloads")
+        return fetch_range(url, start, end, progress_callback=progress_callback)
+
     def check_updates(self, url: str, story_match: str | None = None) -> dict:
         engine = self.selector.get_engine(url)
         logger.debug("Checking updates with engine: %s", engine.__class__.__name__)

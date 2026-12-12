@@ -52,8 +52,9 @@ def story(
         raise HTTPException(status_code=404, detail="Story not found")
     try:
         story_authors = stories.get_story_authors(story_id)
-        # extra_patterns = get_chapter_filter(request).get_enabled_regexes()
         chapter_list = chapters.list_by_story_filtered(story_id)
+        if not chapter_list:
+            chapter_list = chapters.list_by_story(story_id)
         from novelcast.utils.chapter_order import unique_chapters
 
         chapter_list = unique_chapters(chapter_list)

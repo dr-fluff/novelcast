@@ -4,6 +4,37 @@ const activeNotifications = new Map();
 const dismissedNotificationIds = new Set();
 let isIntentionalClose = false;
 
+function isStoryOperationJob(jobId) {
+    return jobId?.startsWith('download-') || /^update-\d+-/.test(jobId || '');
+}
+
+function storyOperationNotificationId(jobId) {
+    if (jobId?.startsWith('download-')) return `download-${jobId}`;
+    const updateMatch = /^update-(\d+)-/.exec(jobId || '');
+    return updateMatch ? `sync-${updateMatch[1]}` : jobId;
+}
+
+function storyOperationJobMessage(payload) {
+    const operation = payload.job_id.startsWith('download-') ? 'Adding' : 'Updating';
+    const labelTitle = new RegExp(`^${operation} ['"](.+?)['"]$`).exec(payload.label || '');
+    const progressTitle = new RegExp(`^${operation} ['"](.+?)['"](?:…|\\.\\.\\.)?$`).exec(payload.message || '');
+    const title = labelTitle?.[1] || progressTitle?.[1];
+
+    if (title) {
+        const progressMatchesTitle = progressTitle?.[1] === title;
+        const after = progressMatchesTitle
+            ? payload.message.endsWith('…') || payload.message.endsWith('...')
+                ? '…'
+                : ''
+            : payload.message && payload.message !== payload.label
+              ? `: ${payload.message}`
+              : '…';
+        return storyMessage(`${operation} `, title, after);
+    }
+
+    return payload.message || payload.label || `${operation} story…`;
+}
+
 function ensureNotificationContainer() {
     let container = document.getElementById('notification-container');
     if (!container) {
@@ -18,10 +49,28 @@ function ensureNotificationContainer() {
 function createNotificationContent(message) {
     return `
         <div class="notification-body">
-            <div class="notification-content">${message}</div>
+            <div class="notification-content"></div>
         </div>
         <button type="button" class="notification-close" aria-label="Dismiss notification">✕</button>
     `;
+}
+
+function setNotificationMessage(element, message) {
+    element.replaceChildren();
+
+    if (typeof message === 'string') {
+        element.textContent = message;
+        return;
+    }
+
+    element.append(document.createTextNode(message.before));
+    const emphasis = document.createElement('strong');
+    emphasis.textContent = message.emphasis;
+    element.append(emphasis, document.createTextNode(message.after));
+}
+
+function storyMessage(before, title, after = '') {
+    return { before, emphasis: title, after };
 }
 
 function setNotificationProgress(notification, progress, indeterminate = false) {
@@ -81,7 +130,7 @@ function showNotification(message, type = 'info', timeout = 7000, options = {}) 
 
     if (notif) {
         notif.className = `notification ${type}`;
-        notif.querySelector('.notification-content').textContent = message;
+        setNotificationMessage(notif.querySelector('.notification-content'), message);
 
         if (options.progress != null || options.indeterminate) {
             setNotificationProgress(notif, options.progress ?? 0, !!options.indeterminate);
@@ -102,6 +151,7 @@ function showNotification(message, type = 'info', timeout = 7000, options = {}) 
     notif = document.createElement('div');
     notif.className = `notification ${type}`;
     notif.innerHTML = createNotificationContent(message);
+    setNotificationMessage(notif.querySelector('.notification-content'), message);
 
     const closeButton = notif.querySelector('.notification-close');
     closeButton.onclick = () => removeNotification(notif, id, true);
@@ -123,44 +173,86 @@ function showNotification(message, type = 'info', timeout = 7000, options = {}) 
 }
 
 function buildNotification(payload) {
+    const eventType = payload.type;
+    payload = { ...(payload.payload || payload), type: eventType };
+
     switch (payload.type) {
         case 'job:start':
+            if (isStoryOperationJob(payload.job_id)) {
+                return {
+                    message: storyOperationJobMessage(payload),
+                    type: 'info',
+                    timeout: 0,
+                    options: {
+                        id: storyOperationNotificationId(payload.job_id),
+                        persistent: true,
+                        indeterminate: true,
+                        resetDismissal: true,
+                    },
+                };
+            }
             return {
-                message: payload.payload.label,
+                message: payload.label,
                 type: 'info',
                 timeout: 0,
                 options: {
-                    id: payload.payload.job_id,
+                    id: payload.job_id,
                     persistent: true,
                     indeterminate: true,
                     resetDismissal: true,
                 },
             };
         case 'job:progress':
+            if (isStoryOperationJob(payload.job_id)) {
+                const completed = payload.progress === 100;
+                return {
+                    message: storyOperationJobMessage(payload),
+                    type: completed ? 'success' : 'info',
+                    timeout: completed ? 5000 : 0,
+                    options: {
+                        id: storyOperationNotificationId(payload.job_id),
+                        persistent: !completed,
+                        progress: payload.progress,
+                        indeterminate: !completed && payload.progress == null,
+                    },
+                };
+            }
             return {
-                message: payload.payload.message,
+                message: payload.message,
                 type: 'info',
                 timeout: 0,
                 options: {
-                    id: payload.payload.job_id,
+                    id: payload.job_id,
                     persistent: true,
-                    progress: payload.payload.progress ?? null,
-                    indeterminate: payload.payload.progress == null,
+                    progress: payload.progress ?? null,
+                    indeterminate: payload.progress == null,
                 },
             };
         case 'job:done':
+            if (isStoryOperationJob(payload.job_id)) return null;
             return {
-                message: `${payload.payload.label} complete`,
+                message: `${payload.label} complete`,
                 type: 'success',
                 timeout: 5000,
-                options: { id: payload.payload.job_id },
+                options: { id: payload.job_id },
             };
         case 'job:error':
+            if (isStoryOperationJob(payload.job_id)) {
+                return {
+                    message: `${payload.label || 'Story operation'} failed: ${payload.error || 'unknown error'}`,
+                    type: 'error',
+                    timeout: 0,
+                    options: {
+                        id: storyOperationNotificationId(payload.job_id),
+                        persistent: true,
+                    },
+                };
+            }
             return {
-                message: `${payload.payload.label} failed: ${payload.payload.error || 'unknown error'}`,
+                message: `${payload.label} failed: ${payload.error || 'unknown error'}`,
                 type: 'error',
                 timeout: 0,
-                options: { id: payload.payload.job_id },
+                options: { id: payload.job_id },
             };
         case 'download_started':
             return {
@@ -206,6 +298,7 @@ function buildNotification(payload) {
                 },
             };
         case 'sync_run_started':
+            if (payload.story_ids?.length === 1) return null;
             return {
                 message: `Sync started for ${payload.stories || 0} stories.`,
                 type: 'info',
@@ -213,24 +306,59 @@ function buildNotification(payload) {
             };
         case 'sync_story_started':
             return {
-                message: `Syncing "${payload.title || payload.story_id}".`,
+                message: storyMessage('Syncing ', payload.title || payload.story_id, '.'),
                 type: 'info',
                 timeout: 0,
                 options: {
                     id: `sync-${payload.story_id}`,
                     persistent: true,
+                    progress: 0,
                     resetDismissal: true,
                 },
             };
+        case 'update_story_started':
+            return {
+                message: storyMessage('Updating ', payload.title || payload.story_id, '.'),
+                type: 'info',
+                timeout: 0,
+                options: {
+                    id: `sync-${payload.story_id}`,
+                    persistent: true,
+                    progress: 0,
+                    resetDismissal: true,
+                },
+            };
+        case 'update_download_progress':
+            return {
+                message: payload.message
+                    ? storyMessage('Updating ', payload.title || payload.story_id, `: ${payload.message}`)
+                    : storyMessage('Updating ', payload.title || payload.story_id, '…'),
+                type: 'info',
+                timeout: 0,
+                options: {
+                    id: `sync-${payload.story_id}`,
+                    persistent: true,
+                    progress: payload.progress,
+                    indeterminate: payload.indeterminate !== false,
+                },
+            };
+        case 'update_progress':
+        case 'update_finished':
+            return null;
         case 'sync_no_changes':
             return {
                 message: `No library updates found.`,
                 type: 'info',
                 timeout: 7000,
+                options: payload.story_ids?.length === 1 ? { id: `sync-${payload.story_ids[0]}` } : {},
             };
         case 'sync_progress':
             return {
-                message: `Syncing "${payload.title || payload.story_id}": ${payload.new_chapters} new chapter${payload.new_chapters === 1 ? '' : 's'}.`,
+                message: storyMessage(
+                    'Syncing ',
+                    payload.title || payload.story_id,
+                    `: ${payload.new_chapters} new chapter${payload.new_chapters === 1 ? '' : 's'}.`
+                ),
                 type: 'info',
                 timeout: 0,
                 options: {
@@ -240,25 +368,31 @@ function buildNotification(payload) {
             };
         case 'sync_story_updated':
             return {
-                message: `Updated "${payload.title || payload.story_id}": ${payload.new_chapters} new chapter${payload.new_chapters === 1 ? '' : 's'}.`,
+                message: storyMessage(
+                    'Updated ',
+                    payload.title || payload.story_id,
+                    `: ${payload.new_chapters} new chapter${payload.new_chapters === 1 ? '' : 's'}.`
+                ),
                 type: 'success',
                 timeout: 5000,
                 options: {
                     id: `sync-${payload.story_id}`,
+                    progress: 100,
                 },
             };
         case 'sync_story_no_changes':
             return {
-                message: `No updates for "${payload.title}".`,
+                message: storyMessage('No updates for ', payload.title || payload.story_id, '.'),
                 type: 'info',
                 timeout: 4000,
                 options: {
                     id: `sync-${payload.story_id}`,
+                    progress: 100,
                 },
             };
         case 'sync_story_failed':
             return {
-                message: `Failed to check "${payload.title}".`,
+                message: storyMessage('Failed to check ', payload.title || payload.story_id, '.'),
                 type: 'error',
                 timeout: 6000,
                 options: {
@@ -266,6 +400,21 @@ function buildNotification(payload) {
                 },
             };
         case 'sync_finished':
+            if (payload.story_ids?.length === 1) {
+                if (payload.failed_stories) return null;
+                return {
+                    message: payload.new_chapters
+                        ? storyMessage(
+                              'Updated ',
+                              payload.story_title || 'story',
+                              `: ${payload.new_chapters} new chapter${payload.new_chapters === 1 ? '' : 's'}.`
+                          )
+                        : storyMessage('No updates for ', payload.story_title || 'this story', '.'),
+                    type: payload.new_chapters ? 'success' : 'info',
+                    timeout: 5000,
+                    options: { id: `sync-${payload.story_ids[0]}`, progress: 100 },
+                };
+            }
             return {
                 message: payload.new_chapters
                     ? `Sync complete: ${payload.stories_updated} of ${payload.stories_checked} stories had updates (${payload.new_chapters} new chapters).`

@@ -133,18 +133,23 @@ async def scrape_fiction_detail(client: httpx.AsyncClient, url: str) -> ScrapedR
 
     title_el = soup.select_one(".fiction-title, h1.font-white")
     author_el = soup.select_one("a[href*='/profile/']")
-    cover_el = soup.select_one(".cover-art img, img.thumbnail")
+    cover_meta = soup.select_one('meta[property="og:image"]') or soup.select_one('meta[name="twitter:image"]')
+    cover_el = soup.select_one(".cover-art img") or soup.select_one("img.thumbnail")
     desc_el = soup.select_one(".description .prose, .fiction-description")
 
     if not title_el:
         return None
+
+    cover_url = ((cover_meta.get("content") or "").strip() if cover_meta else None) or (
+        cover_el.get("src") if cover_el else None
+    )
 
     return ScrapedResult(
         site="royalroad",
         kind="fiction",
         title=title_el.get_text(strip=True),
         author=author_el.get_text(strip=True) if author_el else None,
-        cover_url=cover_el.get("src") if cover_el else None,
+        cover_url=cover_url,
         description=desc_el.get_text(strip=True)[:300] if desc_el else None,
         url=url,
     )

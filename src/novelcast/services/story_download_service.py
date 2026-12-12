@@ -27,6 +27,7 @@ _PATREON_SETTING_KEYS = (
     keys.KEY_CONTENT_SOURCE,
     keys.KEY_FILENAME_PATTERN,
 )
+_FFF_RANGE_EPUB_STALE_SETTING = "computed.fanficfare_range_epub_stale"
 
 
 class StoryDownloadService:
@@ -111,6 +112,7 @@ class StoryDownloadService:
         story_match: str | None = None,
         content_source: str | None = None,
         filename_pattern: str | None = None,
+        download_id: str | None = None,
     ):
         logger.debug("Story download requested of URL: %s", url)
         if selected_chapters:
@@ -119,7 +121,7 @@ class StoryDownloadService:
             logger.debug("Filtering by regex: %s", story_match)
 
         normalized_url = normalize_story_url(url)
-        download_id = str(uuid.uuid4())
+        download_id = download_id or str(uuid.uuid4())
         self._emit(
             "download_started",
             {keys.KEY_DOWNLOAD_ID: download_id, keys.KEY_SOURCE_URL: normalized_url},
@@ -217,7 +219,6 @@ class StoryDownloadService:
             )
 
             return story_id
-
         except Exception as e:
             self._emit(
                 "download_failed",
@@ -228,6 +229,147 @@ class StoryDownloadService:
                 },
             )
             raise
+
+    def _chapter_update_batch_ranges(
+        self,
+        story_id: int,
+        source_url: str,
+        update_check: dict,
+    ) -> list[tuple[int, int]] | None:
+        if not update_check:
+            return None
+
+        supports_ranges = getattr(self.orchestrator, "supports_chapter_ranges", None)
+        if not callable(supports_ranges) or supports_ranges(source_url) is not True:
+            return None
+
+        pending = update_check.get(keys.KEY_CHAPTER_NUMBERS) or []
+        local_numbers = sorted(self.pipeline.chapters_repo.get_chapter_numbers(story_id) or [])
+        if not local_numbers:
+            return None
+
+        local_latest = local_numbers[-1]
+        online_latest = int(update_check.get(keys.KEY_ONLINE_CHAPTERS) or 0)
+        expected_pending = list(range(local_latest + 1, online_latest + 1))
+        if local_numbers != list(range(1, local_latest + 1)) or pending != expected_pending or not pending:
+            return None
+
+        source_label = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
+        local_label = update_check.get(keys.KEY_LOCAL_LATEST_NUMBER)
+        if source_label is None or local_label is None or source_label - local_label != len(pending):
+            return None
+
+        batch_setting = self.settings_service.get(setting_keys.DOWNLOADS_SETTINGS.CHAPTER_BATCH_SIZE)
+        batch_size = int(getattr(batch_setting, "value", 100))
+        if batch_size < 1:
+            raise ValueError(f"FanFicFare chapter batch size must be positive, got {batch_size}")
+        epub_snapshot_stale = self.stories_repo.get_story_setting(story_id, _FFF_RANGE_EPUB_STALE_SETTING) == "1"
+        if len(pending) <= batch_size and not epub_snapshot_stale:
+            return None
+
+        return [
+            (start, min(start + batch_size - 1, online_latest))
+            for start in range(local_latest + 1, online_latest + 1, batch_size)
+        ]
+
+    def _download_chapter_batches(
+        self,
+        story_id: int,
+        source_url: str,
+        batch_ranges: list[tuple[int, int]],
+        settings: dict,
+        initial_parsed: dict,
+        update_check: dict,
+        progress_callback=None,
+    ) -> tuple[list[int], dict]:
+        new_chapters = []
+        next_number = max(self.pipeline.chapters_repo.get_chapter_numbers(story_id), default=0) + 1
+        last_parsed = initial_parsed
+        expected_latest_number = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
+
+        batch_count = len(batch_ranges)
+        for batch_index, (start, end) in enumerate(batch_ranges, start=1):
+            logger.info(
+                "Downloading FanFicFare chapter batch %d/%d: story=%s chapters=%s-%s",
+                batch_index,
+                len(batch_ranges),
+                story_id,
+                start,
+                end,
+            )
+
+            def batch_progress(
+                message: str,
+                progress_value: int | None = None,
+                batch_index: int = batch_index,
+            ):
+                if progress_callback:
+                    batch_progress_value = (
+                        None
+                        if progress_value is None
+                        else round(((batch_index - 1) + min(max(progress_value, 0), 100) / 100) / batch_count * 100)
+                    )
+                    progress_callback(message, batch_progress_value)
+
+            raw = self.orchestrator.download_chapter_range(
+                source_url,
+                start,
+                end,
+                progress_callback=batch_progress,
+            )
+            staged_epub = raw.get(keys.KEY_FILE_PATH)
+            try:
+                parsed = self._parse_raw(raw, settings=settings)
+                chapters = parsed.get(keys.KEY_CHAPTERS, [])
+                if len(chapters) != end - start + 1:
+                    raise RuntimeError(errors.chapter_batch_count_mismatch(start, end, len(chapters)))
+
+                if end == batch_ranges[-1][1]:
+                    downloaded_latest_title = max(
+                        chapters,
+                        key=lambda chapter: chapter.get(keys.KEY_NUMBER) or 0,
+                    ).get(keys.KEY_TITLE)
+                    downloaded_latest_number = self._chapter_number(downloaded_latest_title)
+                    if (
+                        expected_latest_number is not None
+                        and downloaded_latest_number is not None
+                        and downloaded_latest_number < expected_latest_number
+                    ):
+                        raise RuntimeError(
+                            errors.downloaded_epub_missing_latest_chapter(
+                                downloaded_latest_number,
+                                expected_latest_number,
+                            )
+                        )
+
+                for chapter in chapters:
+                    chapter[keys.KEY_NUMBER] = next_number
+                    next_number += 1
+
+                parsed[keys.KEY_SOURCE_URL] = source_url
+                parsed[keys.KEY_SOURCE_FILE_PATH] = None
+                self.stories_repo.set_story_setting(
+                    story_id,
+                    _FFF_RANGE_EPUB_STALE_SETTING,
+                    "1",
+                    category="computed",
+                    type="bool",
+                )
+                added = self.pipeline.append_new_chapters(story_id, parsed)
+                new_chapters.extend(added)
+                parsed[keys.KEY_CHAPTERS] = chapters
+                last_parsed = parsed
+                logger.info(
+                    "Saved FanFicFare chapter batch %d/%d: story=%s chapters_added=%d",
+                    batch_index,
+                    len(batch_ranges),
+                    story_id,
+                    len(added),
+                )
+            finally:
+                self._cleanup_update_staging(staged_epub, story_id)
+
+        return sorted(set(new_chapters)), last_parsed
 
     def update_story(self, story: dict) -> dict:
         story_id = story.get(keys.KEY_ID)
@@ -288,109 +430,152 @@ class StoryDownloadService:
                 }
 
         settings = self._load_patreon_settings(story_id)
-        existing_epub = None
-        if not requires_full_update:
-            existing_epub = self.pipeline.get_local_epub_path(story_id)
-            if existing_epub and "conflicted" in existing_epub.name.casefold():
-                logger.warning(
-                    "Ignoring conflicted EPUB copy and downloading a fresh EPUB: story=%s path=%s",
-                    story_id,
-                    existing_epub,
-                )
-                existing_epub = None
+
+        def progress(message: str, progress_value: int | None = None):
+            self._emit(
+                "update_download_progress",
+                {
+                    keys.KEY_STORY_ID: story_id,
+                    keys.KEY_TITLE: title,
+                    keys.KEY_MESSAGE: message,
+                    keys.KEY_PROGRESS: progress_value,
+                    keys.KEY_INDETERMINATE: progress_value is None,
+                },
+            )
+
+        existing_epub = self.pipeline.get_local_epub_path(story_id)
+        if existing_epub and "conflicted" in existing_epub.name.casefold():
+            logger.warning(
+                "Ignoring conflicted EPUB copy and downloading a fresh EPUB: story=%s path=%s",
+                story_id,
+                existing_epub,
+            )
+            existing_epub = None
 
         if requires_full_update:
             logger.info(
-                "Using a fresh EPUB download because the update check was incomplete: story=%s",
+                "The source listing requires additional chapter verification: story=%s",
                 story_id,
             )
 
-        raw = self._download_raw(
-            source_url,
-            story_match=settings.get(keys.KEY_CHAPTER_REGEX),
-            existing_epub=existing_epub,
-        )
-        staged_epub = raw.get(keys.KEY_FILE_PATH)
-        try:
-            parsed = self._parse_raw(raw, settings=settings)
-            if requires_full_update:
-                local_numbers = self.pipeline.chapters_repo.get_chapter_numbers(story_id)
-                parsed_numbers = [chapter[keys.KEY_NUMBER] for chapter in parsed.get(keys.KEY_CHAPTERS, [])]
-                local_latest = max(local_numbers, default=0)
-                parsed_count = max(parsed_numbers, default=0)
-                expected_latest_number = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
-                downloaded_latest_title = max(
-                    parsed.get(keys.KEY_CHAPTERS, []),
-                    key=lambda chapter: chapter.get(keys.KEY_NUMBER) or 0,
-                    default={},
-                ).get(keys.KEY_TITLE)
-                downloaded_latest_number = self._chapter_number(downloaded_latest_title)
-                if (
-                    expected_latest_number is not None
-                    and downloaded_latest_number is not None
-                    and downloaded_latest_number < expected_latest_number
-                ):
-                    logger.error(
-                        "Discarding download that does not reach the source's latest chapter: "
-                        "story=%s source_latest=%s downloaded_latest=%s",
-                        story_id,
-                        expected_latest_number,
-                        downloaded_latest_number,
-                    )
-                    raise RuntimeError(
-                        errors.downloaded_epub_missing_latest_chapter(
-                            downloaded_latest_number,
-                            expected_latest_number,
-                        )
-                    )
-
-                if parsed_count < local_latest:
-                    local_chapters = self.pipeline.chapters_repo.get_by_story(story_id)
-                    reconciled = self._reconcile_newer_source_chapters(
-                        parsed.get(keys.KEY_CHAPTERS, []),
-                        local_chapters,
-                        local_latest,
-                    )
-                    if reconciled is None:
-                        logger.error(
-                            "Could not safely reconcile a shorter EPUB: story=%s "
-                            "database_latest=%s parsed_count=%s source_latest=%s",
-                            story_id,
-                            local_latest,
-                            parsed_count,
-                            expected_latest_number,
-                        )
-                        raise RuntimeError(errors.shorter_epub_could_not_be_aligned())
-
-                    parsed[keys.KEY_CHAPTERS] = reconciled
-                    # A partial EPUB must not replace the library's existing EPUB.
-                    parsed[keys.KEY_SOURCE_FILE_PATH] = None
-                    if reconciled:
-                        logger.warning(
-                            "Appending title-verified chapters from a shorter EPUB without replacing "
-                            "the stored EPUB: story=%s new_chapters=%s source_latest=%s",
-                            story_id,
-                            len(reconciled),
-                            expected_latest_number,
-                        )
-                    else:
-                        logger.info(
-                            "Shorter EPUB safely aligned but contains no chapters newer than the "
-                            "library: story=%s database_latest=%s parsed_count=%s",
-                            story_id,
-                            local_latest,
-                            parsed_count,
-                        )
-
-            self._update_story_metadata(story_id, raw, parsed)
-
-            new_chapters = self.pipeline.append_new_chapters(story_id, parsed)
-
+        batch_ranges = self._chapter_update_batch_ranges(story_id, source_url, update_check)
+        if batch_ranges:
+            parsed = {
+                keys.KEY_TITLE: update_check.get(keys.KEY_TITLE) or title,
+                keys.KEY_AUTHOR: update_check.get(keys.KEY_AUTHOR),
+                keys.KEY_SOURCE_URL: source_url,
+                keys.KEY_CHAPTERS: [],
+                keys.KEY_SOURCE_FILE_PATH: None,
+            }
+            self._update_story_metadata(story_id, update_check, parsed)
+            new_chapters, parsed = self._download_chapter_batches(
+                story_id,
+                source_url,
+                batch_ranges,
+                settings,
+                parsed,
+                update_check,
+                progress_callback=progress,
+            )
             check = self.pipeline.integrity_check(story_id)
             if not check[keys.KEY_OK]:
                 self._handle_integrity_failure(story_id, source_url, check, download_id=None)
-        finally:
-            self._cleanup_update_staging(staged_epub, story_id)
+        else:
+            raw = self._download_raw(
+                source_url,
+                progress_callback=progress,
+                story_match=settings.get(keys.KEY_CHAPTER_REGEX),
+                existing_epub=existing_epub,
+            )
+            staged_epub = raw.get(keys.KEY_FILE_PATH)
+            try:
+                parsed = self._parse_raw(raw, settings=settings)
+                if requires_full_update:
+                    local_numbers = self.pipeline.chapters_repo.get_chapter_numbers(story_id)
+                    parsed_numbers = [chapter[keys.KEY_NUMBER] for chapter in parsed.get(keys.KEY_CHAPTERS, [])]
+                    local_latest = max(local_numbers, default=0)
+                    parsed_count = max(parsed_numbers, default=0)
+                    expected_latest_number = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
+                    downloaded_latest_title = max(
+                        parsed.get(keys.KEY_CHAPTERS, []),
+                        key=lambda chapter: chapter.get(keys.KEY_NUMBER) or 0,
+                        default={},
+                    ).get(keys.KEY_TITLE)
+                    downloaded_latest_number = self._chapter_number(downloaded_latest_title)
+                    if (
+                        expected_latest_number is not None
+                        and downloaded_latest_number is not None
+                        and downloaded_latest_number < expected_latest_number
+                    ):
+                        logger.error(
+                            "Discarding download that does not reach the source's latest chapter: "
+                            "story=%s source_latest=%s downloaded_latest=%s",
+                            story_id,
+                            expected_latest_number,
+                            downloaded_latest_number,
+                        )
+                        raise RuntimeError(
+                            errors.downloaded_epub_missing_latest_chapter(
+                                downloaded_latest_number,
+                                expected_latest_number,
+                            )
+                        )
+
+                    if parsed_count < local_latest:
+                        local_chapters = self.pipeline.chapters_repo.get_by_story(story_id)
+                        reconciled = self._reconcile_newer_source_chapters(
+                            parsed.get(keys.KEY_CHAPTERS, []),
+                            local_chapters,
+                            local_latest,
+                        )
+                        if reconciled is None:
+                            logger.error(
+                                "Could not safely reconcile a shorter EPUB: story=%s "
+                                "database_latest=%s parsed_count=%s source_latest=%s",
+                                story_id,
+                                local_latest,
+                                parsed_count,
+                                expected_latest_number,
+                            )
+                            raise RuntimeError(errors.shorter_epub_could_not_be_aligned())
+
+                        parsed[keys.KEY_CHAPTERS] = reconciled
+                        # A partial EPUB must not replace the library's existing EPUB.
+                        parsed[keys.KEY_SOURCE_FILE_PATH] = None
+                        if reconciled:
+                            logger.warning(
+                                "Appending title-verified chapters from a shorter EPUB without replacing "
+                                "the stored EPUB: story=%s new_chapters=%s source_latest=%s",
+                                story_id,
+                                len(reconciled),
+                                expected_latest_number,
+                            )
+                        else:
+                            logger.info(
+                                "Shorter EPUB safely aligned but contains no chapters newer than the "
+                                "library: story=%s database_latest=%s parsed_count=%s",
+                                story_id,
+                                local_latest,
+                                parsed_count,
+                            )
+
+                self._update_story_metadata(story_id, raw, parsed)
+
+                new_chapters = self.pipeline.append_new_chapters(story_id, parsed)
+                if parsed.get(keys.KEY_SOURCE_FILE_PATH):
+                    self.stories_repo.set_story_setting(
+                        story_id,
+                        _FFF_RANGE_EPUB_STALE_SETTING,
+                        "0",
+                        category="computed",
+                        type="bool",
+                    )
+
+                check = self.pipeline.integrity_check(story_id)
+                if not check[keys.KEY_OK]:
+                    self._handle_integrity_failure(story_id, source_url, check, download_id=None)
+            finally:
+                self._cleanup_update_staging(staged_epub, story_id)
 
         final_title = parsed.get(keys.KEY_TITLE) or title
 
@@ -733,17 +918,14 @@ class StoryDownloadService:
 
         if not offsets:
             logger.warning(
-                "Cannot reconcile shorter EPUB because no unique chapter-title anchors matched: "
-                "downloaded=%s local=%s",
+                "Cannot reconcile shorter EPUB because no unique chapter-title anchors matched: downloaded=%s local=%s",
                 len(downloaded_chapters),
                 len(local_chapters),
             )
             return None
 
         recent_anchors = [
-            (offset, local_number)
-            for offset, local_number in anchors
-            if local_number >= local_latest - 20
+            (offset, local_number) for offset, local_number in anchors if local_number >= local_latest - 20
         ]
         recent_offsets: dict[int, int] = {}
         for offset, _ in recent_anchors:
@@ -758,12 +940,9 @@ class StoryDownloadService:
             best_offset, recent_anchor_count = 0, 0
 
         if recent_anchor_count >= 2 and not any(
-            offset != best_offset and count == recent_anchor_count
-            for offset, count in recent_offsets.items()
+            offset != best_offset and count == recent_anchor_count for offset, count in recent_offsets.items()
         ):
-            matching_local_numbers = [
-                local_number for offset, local_number in recent_anchors if offset == best_offset
-            ]
+            matching_local_numbers = [local_number for offset, local_number in recent_anchors if offset == best_offset]
         else:
             best_offset, anchor_count = max(offsets.items(), key=lambda item: item[1])
             if anchor_count < 3 or any(
@@ -776,9 +955,7 @@ class StoryDownloadService:
                     offsets,
                 )
                 return None
-            matching_local_numbers = [
-                local_number for offset, local_number in anchors if offset == best_offset
-            ]
+            matching_local_numbers = [local_number for offset, local_number in anchors if offset == best_offset]
 
         if not matching_local_numbers or max(matching_local_numbers) < local_latest - 20:
             logger.warning(
@@ -851,14 +1028,25 @@ class StoryDownloadService:
             return None
 
         latest_identity = self._normalize_chapter_identity(latest_local.get(keys.KEY_TITLE))
-        anchors = [
+        exact_anchors = [
             chapter
             for chapter, label in zip(downloaded_chapters, labels, strict=True)
             if label == latest_local_label
             and self._normalize_chapter_identity(chapter.get(keys.KEY_TITLE)) == latest_identity
         ]
-        if len(anchors) != 1:
+        if len(exact_anchors) == 1:
+            anchor_found = True
+        else:
+            local_label_matches = [
+                chapter for chapter in local_chapters if chapter_label(chapter) == latest_local_label
+            ]
+            downloaded_label_matches = [label for label in labels if label == latest_local_label]
+            # A unique captured chapter label can safely bridge title edits,
+            # but repeated labels (for example, split parts) remain ambiguous.
+            anchor_found = len(local_label_matches) == 1 and len(downloaded_label_matches) == 1
+        if not anchor_found:
             return None
+
         if labels[-1] <= latest_local_label:
             return []
 
@@ -904,7 +1092,7 @@ class StoryDownloadService:
             return
 
         staging_path = Path(file_path)
-        if staging_path.parent.name.startswith(".fanficfare-update-"):
+        if staging_path.parent.name.startswith((".fanficfare-update-", ".fanficfare-range-")):
             shutil.rmtree(staging_path.parent, ignore_errors=True)
             return
 
@@ -948,6 +1136,7 @@ class StoryDownloadService:
             )
 
         if metadata is not None:
+
             def retain_existing(value, field: str):
                 return first_present(value, current_story.get(field))
 

@@ -71,6 +71,8 @@ class ChapterFile(Base):
 
     __tablename__ = "chapter_files"
 
+    __table_args__ = (UniqueConstraint("chapter_id", "file_path", name="uq_chapter_files_chapter_path"),)
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     chapter_id: Mapped[int] = mapped_column(Integer, ForeignKey("chapters.id", ondelete="CASCADE"), nullable=False)
 

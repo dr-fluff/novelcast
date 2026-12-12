@@ -254,6 +254,7 @@ async def _download_story(
                 story_match=body.chapter_regex if _is_patreon_url(body.url) else None,
                 content_source=body.content_source if _is_patreon_url(body.url) else None,
                 filename_pattern=body.filename_pattern if _is_patreon_url(body.url) else None,
+                download_id=job_id,
             ),
         )
 

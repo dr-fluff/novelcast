@@ -190,7 +190,6 @@ class ChaptersRepository(BaseRepository):
 
             return chapter.id
 
-
     def upsert(
         self,
         story_id: int,
@@ -206,9 +205,7 @@ class ChaptersRepository(BaseRepository):
 
             # A source URL is the strongest available identity when present.
             if url:
-                chapter = db.scalars(
-                    select(Chapter).where(Chapter.url == url)
-                ).first()
+                chapter = db.scalars(select(Chapter).where(Chapter.url == url)).first()
 
             # Do not reassign a URL that already belongs to another story.
             if chapter is not None and chapter.story_id != story_id:
@@ -247,38 +244,8 @@ class ChaptersRepository(BaseRepository):
             if not file_path:
                 return chapter.id
 
-            # Reuse a matching HTML record instead of creating duplicates.
-            existing_file = db.scalars(
-                select(ChapterFile).where(
-                    ChapterFile.chapter_id == chapter.id,
-                    ChapterFile.file_path == file_path,
-                    ChapterFile.format == "html",
-                )
-            ).first()
-
-            if existing_file:
-                existing_file.is_canonical = True
-                existing_file.created_at = datetime.now(UTC)
-                for other_file in chapter.files:
-                    if other_file.id != existing_file.id and other_file.format == "html":
-                        other_file.is_canonical = False
-            else:
-                # Keep other file records intact. Make the new HTML file
-                # canonical without deleting unrelated formats.
-                for other_file in chapter.files:
-                    if other_file.format == "html":
-                        other_file.is_canonical = False
-
-                db.add(
-                    ChapterFile(
-                        chapter_id=chapter.id,
-                        file_path=file_path,
-                        format="html",
-                        is_canonical=True,
-                    )
-                )
+            _set_canonical_html(db, chapter, file_path)
             return chapter.id
-
 
     def upsert_bulk(self, chapters: list[dict]) -> None:
         """Bulk upsert chapters (Chapter only). ChapterFile handled separately."""
@@ -309,22 +276,36 @@ class ChaptersRepository(BaseRepository):
                 return
 
             chapter.is_downloaded = True
+            _set_canonical_html(db, chapter, file_path)
 
-            # optional: deactivate previous canonical files
-            for f in chapter.files:
-                f.is_canonical = False
 
-            db.add(
-                ChapterFile(
-                    chapter_id=chapter.id,
-                    file_path=file_path,
-                    format="html",
-                    is_canonical=True,
-                )
+# ── helpers ───────────────────────────────────────────────────────────────
+
+
+def _set_canonical_html(db, chapter: Chapter, file_path: str) -> None:
+    """Make file_path the canonical HTML file for the chapter.
+
+    Reuses an existing row for the same path instead of inserting a new one,
+    demotes other HTML files, and leaves non-HTML formats untouched.
+    """
+    existing = next((f for f in chapter.files if f.file_path == file_path), None)
+
+    for other in chapter.files:
+        if other is not existing and other.format == "html":
+            other.is_canonical = False
+
+    if existing is not None:
+        existing.is_canonical = True
+        existing.created_at = datetime.now(UTC)
+    else:
+        db.add(
+            ChapterFile(
+                chapter_id=chapter.id,
+                file_path=file_path,
+                format="html",
+                is_canonical=True,
             )
-
-
-# ── helper ────────────────────────────────────────────────────────────────
+        )
 
 
 def _to_dict(chapter: Chapter | None) -> dict | None:
