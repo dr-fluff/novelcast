@@ -1,39 +1,35 @@
-# novelcast/db/repositories/rss_entry_repository.py
+
 from sqlalchemy import select
 
 from novelcast.db.models import RssEntry
 from novelcast.db.repositories.base import BaseRepository
 
 RSS_ID = "id"
+RSS_PROCESSED = "processed"
 
 
 class RssEntryRepository(BaseRepository):
-    def exists(self, source: str, guid: str) -> bool:
-        with self.session_no_commit() as db:
-            return (
-                db.scalars(
-                    select(RssEntry).where(
-                        RssEntry.source == source,
-                        RssEntry.guid == guid,
-                    )
-                ).first()
-                is not None
-            )
-
-    def create(self, entry: dict) -> dict:
+    def get_or_create(self, entry: dict) -> dict:
         with self.session() as db:
-            rss = RssEntry(
-                source=entry["source"],
-                guid=entry["guid"],
-                title=entry.get("title"),
-                link=entry.get("link"),
-                published=entry.get("published"),
-            )
+            rss = db.scalars(
+                select(RssEntry).where(RssEntry.guid == entry["guid"])
+            ).first()
 
-            db.add(rss)
-            db.flush()  # populate rss.id before the row is committed/detached
+            if rss is None:
+                rss = RssEntry(
+                    source=entry["source"],
+                    guid=entry["guid"],
+                    title=entry.get("title"),
+                    link=entry.get("link"),
+                    published=entry.get("published"),
+                )
+                db.add(rss)
+                db.flush()
 
-            return {RSS_ID: rss.id}
+            return {
+                RSS_ID: rss.id,
+                RSS_PROCESSED: rss.processed,
+            }
 
     def mark_processed(self, entry_id: int) -> None:
         with self.session() as db:

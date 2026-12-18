@@ -994,7 +994,6 @@ DEFAULT_CHAPTER_PATTERNS: dict[str, str] = {
     r"\bglossary\b": "Glossary",
     r"\bappendix\b": "Appendix",
     r"\bcover\b": "Cover page",
-    r"\bby\s+\w+": "Author attribution",
     r"\w.*\s+(\d+)\s*[-–—‑−]": "Text with trailing number (In Search of Harmony 26 —)",
     r"^\s*ch\.?\s*(\d+)\b(?:\s*[-–—-−]?\s*.*)?$": "CH format (CH7, CH13- Title, CH1 Prologue)",
     rf"\bchapter\s+(?:{_NUMBER_WORDS}|and|[-\s])+": "Chapter with written number (Chapter Ten, Chapter One Hundred and Twenty-One)",

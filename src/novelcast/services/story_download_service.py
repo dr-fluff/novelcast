@@ -6,6 +6,8 @@ import logging
 import re
 import shutil
 import uuid
+import threading
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -48,6 +50,34 @@ class StoryDownloadService:
         self.notifier = notifier
         self.settings_service = settings_service
         self.chapter_filter = chapter_filter
+        self._job_condition = threading.Condition()
+        self._active_download_jobs = 0
+
+    def _max_concurrent_jobs(self) -> int:
+        try:
+            setting = self.settings_service.get(
+                setting_keys.APP_SETTINGS.MAX_CONCURRENT_JOBS
+            )
+            value = int(getattr(setting, "value", 3))
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            value = 3
+
+        return max(1, min(value, 10))
+
+    @contextmanager
+    def _download_job(self):
+        with self._job_condition:
+            while self._active_download_jobs >= self._max_concurrent_jobs():
+                self._job_condition.wait(timeout=0.5)
+
+            self._active_download_jobs += 1
+
+        try:
+            yield
+        finally:
+            with self._job_condition:
+                self._active_download_jobs -= 1
+                self._job_condition.notify_all()
 
     def _download_raw(
         self,
@@ -106,6 +136,25 @@ class StoryDownloadService:
         return parsed
 
     def add_story(
+        self,
+        url: str,
+        selected_chapters: list[int] | None = None,
+        story_match: str | None = None,
+        content_source: str | None = None,
+        filename_pattern: str | None = None,
+        download_id: str | None = None,
+    ):
+        with self._download_job():
+            return self._add_story(
+                url=url,
+                selected_chapters=selected_chapters,
+                story_match=story_match,
+                content_source=content_source,
+                filename_pattern=filename_pattern,
+                download_id=download_id,
+            )
+
+    def _add_story(
         self,
         url: str,
         selected_chapters: list[int] | None = None,
@@ -372,6 +421,10 @@ class StoryDownloadService:
         return sorted(set(new_chapters)), last_parsed
 
     def update_story(self, story: dict) -> dict:
+        with self._download_job():
+            return self._update_story(story)
+
+    def _update_story(self, story: dict) -> dict:
         story_id = story.get(keys.KEY_ID)
         source_url = story.get(keys.KEY_SOURCE_URL)
         title = story.get(keys.KEY_TITLE)
@@ -491,38 +544,17 @@ class StoryDownloadService:
             try:
                 parsed = self._parse_raw(raw, settings=settings)
                 if requires_full_update:
-                    expected_latest_number = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
-                    downloaded_latest_number = self._downloaded_latest_number(parsed)
-                    if existing_epub and self._misses_source_latest(downloaded_latest_number, expected_latest_number):
-                        # FanFicFare cannot update a stored EPUB in place when the source has
-                        # dropped chapters (it refuses when the EPUB holds more chapters than the
-                        # source lists) or when the stored copy is out of step with the listing.
-                        # A fresh download of what the source offers is then the reliable way to
-                        # get the newest chapters; the reconcile step below appends only the new
-                        # ones and the stored EPUB is left untouched.
-                        logger.warning(
-                            "Updating the stored EPUB did not reach the source's latest chapter; "
-                            "retrying with a fresh download: story=%s source_latest=%s downloaded_latest=%s",
-                            story_id,
-                            expected_latest_number,
-                            downloaded_latest_number,
-                        )
-                        self._cleanup_update_staging(staged_epub, story_id)
-                        staged_epub = None
-                        raw = self._download_raw(
-                            source_url,
-                            progress_callback=progress,
-                            story_match=settings.get(keys.KEY_CHAPTER_REGEX),
-                            existing_epub=None,
-                        )
-                        staged_epub = raw.get(keys.KEY_FILE_PATH)
-                        parsed = self._parse_raw(raw, settings=settings)
-                        downloaded_latest_number = self._downloaded_latest_number(parsed)
-
                     local_numbers = self.pipeline.chapters_repo.get_chapter_numbers(story_id)
                     parsed_numbers = [chapter[keys.KEY_NUMBER] for chapter in parsed.get(keys.KEY_CHAPTERS, [])]
                     local_latest = max(local_numbers, default=0)
                     parsed_count = max(parsed_numbers, default=0)
+                    expected_latest_number = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
+                    downloaded_latest_title = max(
+                        parsed.get(keys.KEY_CHAPTERS, []),
+                        key=lambda chapter: chapter.get(keys.KEY_NUMBER) or 0,
+                        default={},
+                    ).get(keys.KEY_TITLE)
+                    downloaded_latest_number = self._chapter_number(downloaded_latest_title)
                     if (
                         expected_latest_number is not None
                         and downloaded_latest_number is not None
@@ -889,21 +921,29 @@ class StoryDownloadService:
         match = re.match(r"\s*\[?(\d+)(?:\.\d+)?(?:\s|[.):-])", title)
         return int(match.group(1)) if match else None
 
-    def _downloaded_latest_number(self, parsed: dict) -> int | None:
-        latest_title = max(
-            parsed.get(keys.KEY_CHAPTERS, []),
-            key=lambda chapter: chapter.get(keys.KEY_NUMBER) or 0,
-            default={},
-        ).get(keys.KEY_TITLE)
-        return self._chapter_number(latest_title)
-
     @staticmethod
-    def _misses_source_latest(downloaded_latest_number: int | None, expected_latest_number: int | None) -> bool:
-        return (
-            expected_latest_number is not None
-            and downloaded_latest_number is not None
-            and downloaded_latest_number < expected_latest_number
+    def _chapter_series_identity(title: str | None) -> str | None:
+        if not title:
+            return None
+
+        # Ignore leading book/volume metadata, e.g. [BOOK 5 FINALE].
+        title = re.sub(
+            r"^\s*\[(?:book|volume|vol\.?)\s+[^\]]+\]\s*",
+            "",
+            title,
+            flags=re.IGNORECASE,
         )
+
+        match = re.search(
+            r"\b(?:chapter|ch\.?)\s*#?\s*\d+\b",
+            title,
+            re.IGNORECASE,
+        )
+        if not match:
+            return None
+
+        prefix = re.sub(r"[\W_]+", " ", title[:match.start()]).strip().casefold()
+        return prefix or None
 
     @staticmethod
     def _normalize_chapter_title(title: str | None) -> str:
@@ -932,9 +972,27 @@ class StoryDownloadService:
             logger.warning("Cannot reconcile shorter EPUB because it contains no parsed chapters")
             return None
 
-        label_reconciled = self._reconcile_by_captured_label(downloaded_chapters, local_chapters, local_latest)
+        label_reconciled = self._reconcile_by_captured_label(
+            downloaded_chapters,
+            local_chapters,
+            local_latest,
+        )
         if label_reconciled is not None:
             return label_reconciled
+
+        latest_local = max(
+            local_chapters,
+            key=lambda chapter: chapter.get(keys.KEY_CHAPTER_NUMBER) or 0,
+            default=None,
+        )
+        if latest_local and self._chapter_series_identity(
+            latest_local.get(keys.KEY_TITLE)
+        ):
+            logger.warning(
+                "Cannot safely reconcile shorter EPUB using title offsets "
+                "because the latest local chapter identifies a series"
+            )
+            return None
 
         local_titles: dict[str, list[int]] = {}
         for chapter in local_chapters:
@@ -943,33 +1001,6 @@ class StoryDownloadService:
             if number is not None and title:
                 local_titles.setdefault(title, []).append(number)
 
-        # First pass: only titles that identify exactly one local chapter.
-        unique_titles = {title: numbers for title, numbers in local_titles.items() if len(numbers) == 1}
-        reconciled = self._reconcile_by_title_anchors(downloaded_chapters, unique_titles, local_latest)
-        if reconciled is not None:
-            return reconciled
-
-        # Second pass: a library can hold the same chapter title more than once
-        # (for example after an earlier re-import numbered the whole EPUB by
-        # position, next to rows numbered by chapter label).  Such titles are
-        # ambiguous, so the first pass ignores them.  Retry using the
-        # highest-numbered copy of each title; the anchor voting below still
-        # requires a consistent offset near the library's latest chapter.
-        if any(len(numbers) > 1 for numbers in local_titles.values()):
-            newest_copy = {title: [max(numbers)] for title, numbers in local_titles.items()}
-            logger.info(
-                "Retrying shorter EPUB alignment using the highest-numbered copy of duplicated chapter titles"
-            )
-            return self._reconcile_by_title_anchors(downloaded_chapters, newest_copy, local_latest)
-
-        return None
-
-    def _reconcile_by_title_anchors(
-        self,
-        downloaded_chapters: list[dict],
-        local_titles: dict[str, list[int]],
-        local_latest: int,
-    ) -> list[dict] | None:
         offsets: dict[int, int] = {}
         anchors: list[tuple[int, int]] = []
         for chapter in downloaded_chapters:
@@ -984,7 +1015,7 @@ class StoryDownloadService:
             logger.warning(
                 "Cannot reconcile shorter EPUB because no unique chapter-title anchors matched: downloaded=%s local=%s",
                 len(downloaded_chapters),
-                len(local_titles),
+                len(local_chapters),
             )
             return None
 
@@ -1083,31 +1114,78 @@ class StoryDownloadService:
             return None
 
         latest_local_label = chapter_label(latest_local)
-        downloaded_labels = [chapter_label(chapter) for chapter in downloaded_chapters]
-        if latest_local_label is None or any(label is None for label in downloaded_labels):
+        if latest_local_label is None:
             return None
 
-        labels = [label for label in downloaded_labels if label is not None]
-        if any(current < previous for previous, current in zip(labels, labels[1:], strict=False)):
+        # If the latest local title identifies a series, use that identity
+        # to exclude interleaved spin-off chapters from reconciliation.
+        series_identity = self._chapter_series_identity(
+            latest_local.get(keys.KEY_TITLE)
+        )
+
+        relevant_chapters = downloaded_chapters
+
+        if series_identity:
+            identified_chapters = [
+                (chapter, self._chapter_series_identity(chapter.get(keys.KEY_TITLE)))
+                for chapter in downloaded_chapters
+            ]
+
+            # Unknown identities are ambiguous: fail safely rather than
+            # risk importing a chapter from another series.
+            if any(identity is None for _, identity in identified_chapters):
+                return None
+
+            relevant_chapters = [
+                chapter
+                for chapter, identity in identified_chapters
+                if identity == series_identity
+            ]
+
+        if not relevant_chapters:
             return None
 
-        latest_identity = self._normalize_chapter_identity(latest_local.get(keys.KEY_TITLE))
+        labels = [chapter_label(chapter) for chapter in relevant_chapters]
+        if any(label is None for label in labels):
+            return None
+
+        if any(
+            current < previous
+            for previous, current in zip(labels, labels[1:], strict=False)
+        ):
+            return None
+
+        latest_identity = self._normalize_chapter_identity(
+            latest_local.get(keys.KEY_TITLE)
+        )
+
         exact_anchors = [
             chapter
-            for chapter, label in zip(downloaded_chapters, labels, strict=True)
+            for chapter, label in zip(relevant_chapters, labels, strict=True)
             if label == latest_local_label
-            and self._normalize_chapter_identity(chapter.get(keys.KEY_TITLE)) == latest_identity
+            and self._normalize_chapter_identity(chapter.get(keys.KEY_TITLE))
+            == latest_identity
         ]
+
         if len(exact_anchors) == 1:
             anchor_found = True
         else:
             local_label_matches = [
-                chapter for chapter in local_chapters if chapter_label(chapter) == latest_local_label
+                chapter
+                for chapter in local_chapters
+                if chapter_label(chapter) == latest_local_label
             ]
-            downloaded_label_matches = [label for label in labels if label == latest_local_label]
+            downloaded_label_matches = [
+                label for label in labels if label == latest_local_label
+            ]
+
             # A unique captured chapter label can safely bridge title edits,
             # but repeated labels (for example, split parts) remain ambiguous.
-            anchor_found = len(local_label_matches) == 1 and len(downloaded_label_matches) == 1
+            anchor_found = (
+                len(local_label_matches) == 1
+                and len(downloaded_label_matches) == 1
+            )
+
         if not anchor_found:
             return None
 
@@ -1116,17 +1194,21 @@ class StoryDownloadService:
 
         newer = []
         next_number = local_latest + 1
-        for chapter, label in zip(downloaded_chapters, labels, strict=True):
+
+        for chapter, label in zip(relevant_chapters, labels, strict=True):
             if label <= latest_local_label:
                 continue
+
             newer.append({**chapter, keys.KEY_NUMBER: next_number})
             next_number += 1
 
         logger.info(
-            "Aligned shorter EPUB using captured chapter labels: anchor=%s latest=%s appended=%s",
+            "Aligned shorter EPUB using captured chapter labels: "
+            "anchor=%s latest=%s appended=%s series=%s",
             latest_local_label,
             labels[-1],
             len(newer),
+            series_identity,
         )
         return newer
 
