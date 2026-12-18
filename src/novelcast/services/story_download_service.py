@@ -491,17 +491,38 @@ class StoryDownloadService:
             try:
                 parsed = self._parse_raw(raw, settings=settings)
                 if requires_full_update:
+                    expected_latest_number = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
+                    downloaded_latest_number = self._downloaded_latest_number(parsed)
+                    if existing_epub and self._misses_source_latest(downloaded_latest_number, expected_latest_number):
+                        # FanFicFare cannot update a stored EPUB in place when the source has
+                        # dropped chapters (it refuses when the EPUB holds more chapters than the
+                        # source lists) or when the stored copy is out of step with the listing.
+                        # A fresh download of what the source offers is then the reliable way to
+                        # get the newest chapters; the reconcile step below appends only the new
+                        # ones and the stored EPUB is left untouched.
+                        logger.warning(
+                            "Updating the stored EPUB did not reach the source's latest chapter; "
+                            "retrying with a fresh download: story=%s source_latest=%s downloaded_latest=%s",
+                            story_id,
+                            expected_latest_number,
+                            downloaded_latest_number,
+                        )
+                        self._cleanup_update_staging(staged_epub, story_id)
+                        staged_epub = None
+                        raw = self._download_raw(
+                            source_url,
+                            progress_callback=progress,
+                            story_match=settings.get(keys.KEY_CHAPTER_REGEX),
+                            existing_epub=None,
+                        )
+                        staged_epub = raw.get(keys.KEY_FILE_PATH)
+                        parsed = self._parse_raw(raw, settings=settings)
+                        downloaded_latest_number = self._downloaded_latest_number(parsed)
+
                     local_numbers = self.pipeline.chapters_repo.get_chapter_numbers(story_id)
                     parsed_numbers = [chapter[keys.KEY_NUMBER] for chapter in parsed.get(keys.KEY_CHAPTERS, [])]
                     local_latest = max(local_numbers, default=0)
                     parsed_count = max(parsed_numbers, default=0)
-                    expected_latest_number = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
-                    downloaded_latest_title = max(
-                        parsed.get(keys.KEY_CHAPTERS, []),
-                        key=lambda chapter: chapter.get(keys.KEY_NUMBER) or 0,
-                        default={},
-                    ).get(keys.KEY_TITLE)
-                    downloaded_latest_number = self._chapter_number(downloaded_latest_title)
                     if (
                         expected_latest_number is not None
                         and downloaded_latest_number is not None
@@ -867,6 +888,22 @@ class StoryDownloadService:
 
         match = re.match(r"\s*\[?(\d+)(?:\.\d+)?(?:\s|[.):-])", title)
         return int(match.group(1)) if match else None
+
+    def _downloaded_latest_number(self, parsed: dict) -> int | None:
+        latest_title = max(
+            parsed.get(keys.KEY_CHAPTERS, []),
+            key=lambda chapter: chapter.get(keys.KEY_NUMBER) or 0,
+            default={},
+        ).get(keys.KEY_TITLE)
+        return self._chapter_number(latest_title)
+
+    @staticmethod
+    def _misses_source_latest(downloaded_latest_number: int | None, expected_latest_number: int | None) -> bool:
+        return (
+            expected_latest_number is not None
+            and downloaded_latest_number is not None
+            and downloaded_latest_number < expected_latest_number
+        )
 
     @staticmethod
     def _normalize_chapter_title(title: str | None) -> str:
