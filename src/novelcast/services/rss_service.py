@@ -1,3 +1,5 @@
+# novelcast/services/rss_service.py
+
 import logging
 import re
 import threading
@@ -9,6 +11,7 @@ from novelcast.services.chapter_filter_service import ChapterFilterService
 from novelcast.services.settings_service import SettingsService
 from novelcast.services.story_download_service import StoryDownloadService
 from novelcast.services.story_service import StoryService
+from novelcast.services import story_download_keys as keys
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +179,7 @@ class RssService:
     def process_entries(self, entries):
         entries_by_story = {}
         story_by_key = {}
+        seen_guids = set()
 
         for entry in entries:
             guid = entry.get("guid")
@@ -187,22 +191,20 @@ class RssService:
                 )
                 continue
 
-            if self.rss_repo.exists(
-                source=entry["source"],
-                guid=guid,
-            ):
-                logger.debug(
-                    "RSS entry already processed: %s",
-                    guid,
-                )
+            if guid in seen_guids:
+                continue
+            seen_guids.add(guid)
+
+            rss_entry = self.rss_repo.get_or_create(entry)
+
+            if rss_entry["processed"]:
+                logger.debug("RSS entry already processed: %s", guid)
                 continue
 
             logger.info(
-                "New RSS entry: %s",
+                "New or retryable RSS entry: %s",
                 entry.get("title"),
             )
-
-            rss_entry = self.rss_repo.create(entry)
 
             if not self._is_chapter_entry(entry):
                 logger.info(
@@ -226,28 +228,28 @@ class RssService:
 
             story_key = story["id"]
             story_by_key[story_key] = story
-            entries_by_story.setdefault(story_key, []).append((rss_entry["id"], entry))
+            entries_by_story.setdefault(story_key, []).append(
+                (rss_entry["id"], entry)
+            )
 
         for story_key, id_entry_pairs in entries_by_story.items():
             story = story_by_key[story_key]
             entry_ids = [entry_id for entry_id, _ in id_entry_pairs]
 
-            if self._already_synced_locally(story, id_entry_pairs):
-                logger.info(
-                    "Story already up to date locally, skipping download: story=%s",
-                    story["title"],
-                )
-                for entry_id in entry_ids:
-                    self.rss_repo.mark_processed(entry_id)
-                continue
-
             try:
                 result = self.download_service.update_story(story)
+
+                if result.get(keys.KEY_SKIPPED):
+                    logger.warning(
+                        "RSS update was skipped; entries remain retryable: story=%s",
+                        story["title"],
+                    )
+                    continue
 
                 logger.info(
                     "RSS update finished story=%s new_chapters=%s",
                     story["title"],
-                    result.get("new_chapters"),
+                    result.get(keys.KEY_NEW_CHAPTERS),
                 )
 
                 for entry_id in entry_ids:
@@ -258,28 +260,6 @@ class RssService:
                     "RSS update failed for story=%s",
                     story["title"],
                 )
-
-    def _already_synced_locally(self, story, id_entry_pairs) -> bool:
-        last_updated = story.get("last_updated")
-
-        if not last_updated:
-            return False
-
-        published_dates = [entry.get("published") for _, entry in id_entry_pairs if entry.get("published")]
-
-        if not published_dates:
-            return False
-
-        newest_entry_published = max(published_dates)
-
-        try:
-            return newest_entry_published <= last_updated
-        except TypeError:
-            logger.warning(
-                "Could not compare RSS entry date to story.last_updated for story=%s",
-                story.get("title"),
-            )
-            return False
 
     def handle_new_entry(self, entry):
 
