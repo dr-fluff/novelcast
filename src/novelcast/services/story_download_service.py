@@ -6,6 +6,8 @@ import logging
 import re
 import shutil
 import uuid
+import threading
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -48,6 +50,34 @@ class StoryDownloadService:
         self.notifier = notifier
         self.settings_service = settings_service
         self.chapter_filter = chapter_filter
+        self._job_condition = threading.Condition()
+        self._active_download_jobs = 0
+
+    def _max_concurrent_jobs(self) -> int:
+        try:
+            setting = self.settings_service.get(
+                setting_keys.APP_SETTINGS.MAX_CONCURRENT_JOBS
+            )
+            value = int(getattr(setting, "value", 3))
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            value = 3
+
+        return max(1, min(value, 10))
+
+    @contextmanager
+    def _download_job(self):
+        with self._job_condition:
+            while self._active_download_jobs >= self._max_concurrent_jobs():
+                self._job_condition.wait(timeout=0.5)
+
+            self._active_download_jobs += 1
+
+        try:
+            yield
+        finally:
+            with self._job_condition:
+                self._active_download_jobs -= 1
+                self._job_condition.notify_all()
 
     def _download_raw(
         self,
@@ -106,6 +136,25 @@ class StoryDownloadService:
         return parsed
 
     def add_story(
+        self,
+        url: str,
+        selected_chapters: list[int] | None = None,
+        story_match: str | None = None,
+        content_source: str | None = None,
+        filename_pattern: str | None = None,
+        download_id: str | None = None,
+    ):
+        with self._download_job():
+            return self._add_story(
+                url=url,
+                selected_chapters=selected_chapters,
+                story_match=story_match,
+                content_source=content_source,
+                filename_pattern=filename_pattern,
+                download_id=download_id,
+            )
+
+    def _add_story(
         self,
         url: str,
         selected_chapters: list[int] | None = None,
@@ -372,6 +421,10 @@ class StoryDownloadService:
         return sorted(set(new_chapters)), last_parsed
 
     def update_story(self, story: dict) -> dict:
+        with self._download_job():
+            return self._update_story(story)
+
+    def _update_story(self, story: dict) -> dict:
         story_id = story.get(keys.KEY_ID)
         source_url = story.get(keys.KEY_SOURCE_URL)
         title = story.get(keys.KEY_TITLE)
