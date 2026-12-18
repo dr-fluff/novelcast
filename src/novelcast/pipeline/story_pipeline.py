@@ -1,7 +1,7 @@
 # novelcast/pipeline/story_pipeline.py
 
-import hashlib
 import logging
+import re
 import shutil
 from pathlib import Path
 
@@ -63,10 +63,22 @@ class StoryPipeline:
             str(cover_path) if cover_path else None,
         )
 
+        existing_by_number = {
+            ch["chapter_number"]: ch
+            for ch in self.chapters_repo.get_by_story(story_id)
+        }
         chapter_numbers = []
 
         for ch in story.get("chapters", []):
-            chapter_numbers.append(self._persist_chapter(story_id, base_dir, story, ch))
+            chapter_numbers.append(
+                self._persist_chapter(
+                    story_id,
+                    base_dir,
+                    story,
+                    ch,
+                    existing=existing_by_number.get(ch["number"]),
+                )
+            )
 
         self._write_metadata_json(story_id, base_dir)
         self._update_stats(story_id, chapter_numbers)
@@ -129,10 +141,23 @@ class StoryPipeline:
 
             current = existing_by_number.get(ch["number"])
             if ch["number"] in existing:
-                if current is None or (current.get("title") or "").strip().casefold() == (
+                if current is None:
+                    continue
+
+                if (current.get("title") or "").strip().casefold() == (
                     ch.get("title") or ""
                 ).strip().casefold():
                     continue
+
+                # Update metadata without replacing archived HTML.
+                self._persist_chapter(
+                    story_id, base_dir, story, ch, existing=current
+                )
+                existing_by_number[ch["number"]] = {
+                    **current,
+                    "title": ch.get("title"),
+                }
+                continue
 
             self._persist_chapter(story_id, base_dir, story, ch)
             new_chapters.append(ch["number"])
@@ -204,7 +229,7 @@ class StoryPipeline:
         missing = []
         for ch in chapters:
             file_path = ch.get("file_path")
-            if not file_path or not Path(file_path).exists():
+            if not file_path or not Path(file_path).is_file():
                 missing.append(ch["chapter_number"])
 
         if not missing:
@@ -283,7 +308,13 @@ class StoryPipeline:
                 epub_ch["title"] = db_record["title"]
 
             try:
-                self._persist_chapter(story_id, base_dir, story_ctx, epub_ch)
+                self._persist_chapter(
+                    story_id,
+                    base_dir,
+                    story_ctx,
+                    epub_ch,
+                    existing=db_record,
+                )
                 restored.append(chapter_number)
                 logger.info(
                     "integrity_check: restored chapter %s for story %s",
@@ -314,16 +345,47 @@ class StoryPipeline:
     # ─────────────────────────────
     # INTERNAL HELPERS
     # ─────────────────────────────
-    def _persist_chapter(self, story_id, base_dir: Path, story: dict, ch: dict) -> int:
+    def _persist_chapter(
+        self,
+        story_id,
+        base_dir: Path,
+        story: dict,
+        ch: dict,
+        existing: dict | None = None,
+    ) -> int:
         num = ch["number"]
-        chapter_url = ch.get("url")
+
+        # Keep the original URL when restoring from an EPUB.
+        chapter_url = ch.get("url") or (existing or {}).get("url")
         if not chapter_url:
             story_url = story.get("source_url") or story.get("url") or ""
             chapter_url = f"{story_url}#chapter-{num}" if story_url else None
 
-        identity = chapter_url or f"{story_id}:{num}"
-        identity_hash = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
-        filename = f"chapter_{identity_hash}.html"
+        # Existing HTML is an archive: update metadata, never its contents.
+        existing_path = (existing or {}).get("file_path")
+        if existing_path and Path(existing_path).is_file():
+            self.chapters_repo.upsert(
+                story_id,
+                num,
+                ch.get("title"),
+                chapter_url,
+                None,
+                1,
+                ch.get("label_number"),
+            )
+            return num
+
+        safe_title = self.file_utils.safe(ch.get("title") or "")
+        safe_title = re.sub(r"[^\w.-]+", "_", safe_title)
+        safe_title = safe_title.strip("._-")[:100] or "untitled"
+
+        filename = f"chapter_{num}_{safe_title}.html"
+        path = base_dir / filename
+        suffix = 2
+        while path.exists():
+            filename = f"chapter_{num}_{safe_title}_{suffix}.html"
+            path = base_dir / filename
+            suffix += 1
 
         path = self.file_utils.write_chapter(
             base_dir,
@@ -336,7 +398,7 @@ class StoryPipeline:
 
         chapter_id = self.chapters_repo.upsert(
             story_id,
-            ch["number"],
+            num,
             ch.get("title"),
             chapter_url,
             str(path),
@@ -345,13 +407,10 @@ class StoryPipeline:
         )
         if self.files_repo:
             self.files_repo.register_story_file(
-                story_id,
-                path,
-                "chapter",
-                chapter_id=chapter_id,
+                story_id, path, "chapter", chapter_id=chapter_id
             )
 
-        return ch["number"]
+        return num
 
     def _restore_missing_chapter_files(self, story_id: int, base_dir: Path, story: dict) -> list[int]:
         chapters = self.chapters_repo.get_by_story(story_id)
@@ -367,10 +426,12 @@ class StoryPipeline:
                 continue
 
             file_path = existing.get("file_path")
-            if file_path and Path(file_path).exists():
+            if file_path and Path(file_path).is_file():
                 continue
 
-            self._persist_chapter(story_id, base_dir, story, ch)
+            self._persist_chapter(
+                story_id, base_dir, story, ch, existing=existing
+            )
             restored.append(ch["number"])
 
         return restored

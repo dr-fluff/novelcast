@@ -13,6 +13,9 @@ class FakeFileUtils:
         path.write_text(content, encoding="utf-8")
         return path
 
+    def dir_size(self, base_dir):
+        return sum(p.stat().st_size for p in Path(base_dir).rglob("*") if p.is_file())
+
 
 class FakeChaptersRepository:
     def __init__(self):
@@ -20,6 +23,7 @@ class FakeChaptersRepository:
 
     def upsert(self, *args):
         self.upserts.append(args)
+        return len(self.upserts)
 
 
 def test_persist_chapter_preserves_source_url(tmp_path):
@@ -55,31 +59,96 @@ def test_persist_chapter_preserves_source_url(tmp_path):
     saved_url = chapters_repo.upserts[0][3]
     assert saved_url == source_url
     assert "#chapter-1" not in saved_url
+    assert (tmp_path / "chapter_1_Chapter_509.html").is_file()
 
 
-def test_persist_chapter_reuses_filename_when_title_changes(tmp_path):
+def test_persist_chapter_preserves_existing_html_when_title_changes(tmp_path):
     chapters_repo = FakeChaptersRepository()
     pipeline = StoryPipeline(
         stories_repo=None,
         chapters_repo=chapters_repo,
         file_utils=FakeFileUtils(),
     )
-    story = {"source_url": "https://example.com/story"}
-    chapter = {
-        "number": 1,
+
+    existing_file = tmp_path / "chapter_1_Old_title.html"
+    existing_file.write_text("Original archived content", encoding="utf-8")
+
+    existing = {
+        "chapter_number": 1,
         "title": "Old title",
         "url": "https://example.com/story/chapter/1",
-        "content": "Old content",
+        "file_path": str(existing_file),
+    }
+    chapter = {
+        "number": 1,
+        "title": "Updated title",
+        "url": "https://example.com/story/chapter/1",
+        "content": "Replacement content must not be written",
     }
 
-    pipeline._persist_chapter(1, tmp_path, story, chapter)
-    chapter.update(number=2, title="New title", content="Updated content")
-    pipeline._persist_chapter(1, tmp_path, story, chapter)
+    pipeline._persist_chapter(
+        1, tmp_path, {"source_url": "https://example.com/story"},
+        chapter, existing=existing,
+    )
 
-    paths = list(tmp_path.glob("*.html"))
-    assert len(paths) == 1
-    assert paths[0].read_text(encoding="utf-8") == "Updated content"
-    assert chapters_repo.upserts[0][4] == chapters_repo.upserts[1][4]
+    assert existing_file.read_text(encoding="utf-8") == "Original archived content"
+    assert list(tmp_path.glob("*.html")) == [existing_file]
+    assert len(chapters_repo.upserts) == 1
+    assert chapters_repo.upserts[0][2] == "Updated title"
+    assert chapters_repo.upserts[0][4] is None
+
+
+def test_restore_missing_chapter_file_preserves_url_and_global_number(tmp_path):
+    original_url = "https://www.royalroad.com/fiction/40920/chapter/3796761"
+
+    missing_file = tmp_path / "old_hash_named_file.html"
+    existing = {
+        "chapter_number": 1,
+        "title": "Chapter 509",
+        "url": original_url,
+        "file_path": str(missing_file),
+    }
+
+    class FakeRestoreRepository(FakeChaptersRepository):
+        def get_by_story(self, story_id):
+            return [existing]
+
+    chapters_repo = FakeRestoreRepository()
+    pipeline = StoryPipeline(
+        stories_repo=None,
+        chapters_repo=chapters_repo,
+        file_utils=FakeFileUtils(),
+    )
+
+    story = {
+        "source_url": "https://www.royalroad.com/fiction/40920",
+        "chapters": [
+            {
+                "number": 1,
+                "label_number": 509,
+                "title": "Chapter 509",
+                "content": "<p>Restored chapter content</p>",
+            }
+        ],
+    }
+
+    restored = pipeline._restore_missing_chapter_files(
+        story_id=1,
+        base_dir=tmp_path,
+        story=story,
+    )
+
+    restored_file = tmp_path / "chapter_1_Chapter_509.html"
+
+    assert restored == [1]
+    assert restored_file.is_file()
+    assert restored_file.read_text(encoding="utf-8") == (
+        "<p>Restored chapter content</p>"
+    )
+    assert len(chapters_repo.upserts) == 1
+    assert chapters_repo.upserts[0][3] == original_url
+    assert chapters_repo.upserts[0][4] == str(restored_file)
+    assert not missing_file.exists()
 
 
 class FakeStoriesRepository:
@@ -186,9 +255,11 @@ def test_append_persists_changed_title_at_existing_chapter_number(tmp_path):
         },
     )
 
-    assert result == [198]
+    assert result == []
+    assert existing_file.read_text(encoding="utf-8") == "Old chapter content"
     assert len(chapters_repo.upserts) == 1
     assert chapters_repo.upserts[0][2] == "The Path of Ascension Chapter 537"
+    assert chapters_repo.upserts[0][4] is None
 
 
 def test_append_stats_ignore_downloaded_legacy_chapters():

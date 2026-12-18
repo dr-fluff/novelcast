@@ -32,7 +32,8 @@ class DummyStoriesRepo:
 
 
 class DummyChaptersRepo:
-    pass
+    def get_by_story(self, story_id):
+        return []
 
 
 def test_pipeline_preserves_existing_cover_when_metadata_cover_is_available(tmp_path):
