@@ -80,6 +80,44 @@ class TestStoryDownloadService(unittest.TestCase):
             },
         )
 
+    def test_shorter_epub_does_not_fallback_to_title_offsets_for_unknown_series(self):
+        self.service.chapter_filter = MagicMock()
+        self.service.chapter_filter.get_enabled_regexes.return_value = [
+            r"\bchapter\s*:?\s*(\d+)"
+        ]
+
+        local_chapters = [
+            {
+                "chapter_number": number,
+                "title": f"The Path of Ascension Chapter {number} - Title {number}",
+            }
+            for number in range(1, 11)
+        ]
+
+        downloaded_chapters = [
+            {
+                "number": number,
+                "label_number": str(number),
+                "title": f"The Path of Ascension Chapter {number} - Title {number}",
+            }
+            for number in range(1, 11)
+        ]
+        downloaded_chapters.append(
+            {
+                "number": 11,
+                "label_number": "11",
+                "title": "Chapter 11 - Unknown Series",
+            }
+        )
+
+        reconciled = self.service._reconcile_newer_source_chapters(
+            downloaded_chapters,
+            local_chapters,
+            10,
+        )
+
+        self.assertIsNone(reconciled)
+
     def test_add_story_persists_downloaded_story(self):
         raw = {
             "url": "https://example.com/story",
@@ -611,6 +649,101 @@ class TestStoryDownloadService(unittest.TestCase):
         self.assertEqual([chapter["number"] for chapter in reconciled], list(range(530, 542)))
         self.assertEqual([chapter["label_number"] for chapter in reconciled], [str(n) for n in range(530, 542)])
 
+    def test_shorter_epub_reconciliation_ignores_interleaved_spin_off_chapters(self):
+        self.service.chapter_filter = MagicMock()
+        self.service.chapter_filter.get_enabled_regexes.return_value = [
+            r"\bchapter\s*:?\s*(\d+)"
+        ]
+
+        local_chapters = [
+            {
+                "chapter_number": 529,
+                "label_number": None,
+                "title": "The Path of Ascension Chapter 529 - Current Anchor",
+            },
+        ]
+
+        downloaded_chapters = [
+            {
+                "number": 190,
+                "label_number": "529",
+                "title": "The Path of Ascension Chapter 529 - Current Anchor",
+            },
+            {
+                "number": 191,
+                "label_number": "1",
+                "title": "PoA The Concept of Death Chapter 1",
+            },
+            {
+                "number": 192,
+                "label_number": "530",
+                "title": "The Path of Ascension Chapter 530 - New Chapter",
+            },
+            {
+                "number": 193,
+                "label_number": "2",
+                "title": "PoA The Concept of Death Chapter 2",
+            },
+            {
+                "number": 194,
+                "label_number": "531",
+                "title": "The Path of Ascension Chapter 531 - Another New Chapter",
+            },
+        ]
+
+        reconciled = self.service._reconcile_newer_source_chapters(
+            downloaded_chapters,
+            local_chapters,
+            529,
+        )
+
+        self.assertIsNotNone(reconciled)
+        self.assertEqual(
+            [chapter["number"] for chapter in reconciled],
+            [530, 531],
+        )
+        self.assertEqual(
+            [chapter["label_number"] for chapter in reconciled],
+            ["530", "531"],
+        )
+        self.assertTrue(
+            all("Concept of Death" not in chapter["title"] for chapter in reconciled)
+        )
+
+    def test_shorter_epub_reconciliation_rejects_unidentified_chapters_when_series_is_known(self):
+        self.service.chapter_filter = MagicMock()
+        self.service.chapter_filter.get_enabled_regexes.return_value = [
+            r"\bchapter\s*:?\s*(\d+)"
+        ]
+
+        local_chapters = [
+            {
+                "chapter_number": 529,
+                "title": "The Path of Ascension Chapter 529 - Current Anchor",
+            },
+        ]
+
+        downloaded_chapters = [
+            {
+                "number": 190,
+                "label_number": "529",
+                "title": "The Path of Ascension Chapter 529 - Current Anchor",
+            },
+            {
+                "number": 191,
+                "label_number": "530",
+                "title": "Chapter 530 - Unknown Series Identity",
+            },
+        ]
+
+        reconciled = self.service._reconcile_newer_source_chapters(
+            downloaded_chapters,
+            local_chapters,
+            529,
+        )
+
+        self.assertIsNone(reconciled)
+
     def test_shorter_epub_aligns_unique_captured_label_after_title_edit(self):
         self.service.chapter_filter = MagicMock()
         self.service.chapter_filter.get_enabled_regexes.return_value = [r"\bchapter\s*:?\s*(\d+)"]
@@ -925,7 +1058,10 @@ class TestFanFicFareEngine(unittest.TestCase):
 
             call_kwargs = engine._run_fanficfare.call_args.kwargs
             staged_epub = Path(call_kwargs["input_path"])
-            self.assertEqual(call_kwargs["extra_flags"], ["--update-epub"])
+            self.assertEqual(
+                call_kwargs["extra_flags"],
+                ["--update-epub", "-o", "always_overwrite=true"],
+            )
             self.assertNotEqual(staged_epub, existing_epub)
             self.assertEqual(staged_epub.read_bytes(), existing_epub.read_bytes())
             self.assertEqual(result["file_path"], str(staged_epub))

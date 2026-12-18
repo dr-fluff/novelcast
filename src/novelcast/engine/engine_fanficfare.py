@@ -169,7 +169,11 @@ class FanFicFareEngine(StoryEngine):
                 url,
                 config_path,
                 progress_callback=progress_callback,
-                extra_flags=[self.FLAG_UPDATE_EPUB],
+                extra_flags=[
+                    self.FLAG_UPDATE_EPUB,
+                    "-o",
+                    "always_overwrite=true",
+                ],
                 input_path=str(staged_epub),
             )
             result = make_result(
