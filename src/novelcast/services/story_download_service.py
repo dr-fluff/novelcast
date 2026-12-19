@@ -84,13 +84,11 @@ class StoryDownloadService:
         url: str,
         progress_callback=None,
         story_match: str | None = None,
-        existing_epub: Path | None = None,
     ) -> dict:
         return self.orchestrator.download(
             url,
             progress_callback=progress_callback,
             story_match=story_match,
-            existing_epub=str(existing_epub) if existing_epub else None,
         )
 
     def _parse_raw(self, raw: dict, settings: dict | None = None) -> dict:
@@ -285,6 +283,15 @@ class StoryDownloadService:
         source_url: str,
         update_check: dict,
     ) -> list[tuple[int, int]] | None:
+        """Plan which chapter ranges to fetch for an update.
+
+        Only the chapter numbers missing from the database are requested.  The
+        local EPUB, and anything else on disk, plays no part in this decision.
+        Consecutive missing numbers are grouped into runs and each run is split
+        into batches of at most the configured batch size.  Returns None when
+        the engine cannot download ranges or there is nothing to plan from, in
+        which case the caller falls back to a fresh full download.
+        """
         if not update_check:
             return None
 
@@ -292,34 +299,172 @@ class StoryDownloadService:
         if not callable(supports_ranges) or supports_ranges(source_url) is not True:
             return None
 
-        pending = update_check.get(keys.KEY_CHAPTER_NUMBERS) or []
+        pending = sorted(set(update_check.get(keys.KEY_CHAPTER_NUMBERS) or []))
+        if not pending:
+            return None
+
+        if not self._numbers_align_with_source(story_id, update_check, pending):
+            return None
+
+        return self._ranges_from_numbers(pending, self._chapter_batch_size())
+
+    def _numbers_align_with_source(self, story_id: int, update_check: dict, pending: list[int]) -> bool:
+        """True only when database chapter numbers are known to equal source positions.
+
+        Library numbering can drift from the source's (old chapters removed by
+        the author, label-based numbering, merged duplicates).  Treating such
+        numbers as source positions would re-download chapters that are already
+        stored, so the plan is trusted only when the library is exactly
+        1..N, the missing chapters are exactly N+1..online, and the source's
+        chapter at position N has the same title as the library's chapter N.
+        """
         local_numbers = sorted(self.pipeline.chapters_repo.get_chapter_numbers(story_id) or [])
         if not local_numbers:
-            return None
+            return False
 
         local_latest = local_numbers[-1]
         online_latest = int(update_check.get(keys.KEY_ONLINE_CHAPTERS) or 0)
-        expected_pending = list(range(local_latest + 1, online_latest + 1))
-        if local_numbers != list(range(1, local_latest + 1)) or pending != expected_pending or not pending:
+        if local_numbers != list(range(1, local_latest + 1)):
+            return False
+        if pending != list(range(local_latest + 1, online_latest + 1)):
+            return False
+
+        listing = update_check.get(keys.KEY_SOURCE_CHAPTERS) or []
+        if len(listing) >= local_latest:
+            local_chapter = next(
+                (
+                    chapter
+                    for chapter in self.pipeline.chapters_repo.get_by_story(story_id)
+                    if chapter.get(keys.KEY_CHAPTER_NUMBER) == local_latest
+                ),
+                None,
+            )
+            local_key = self._chapter_title_key((local_chapter or {}).get(keys.KEY_TITLE))
+            source_key = self._chapter_title_key(listing[local_latest - 1].get(keys.KEY_TITLE))
+            if local_key and source_key and local_key != source_key:
+                logger.info(
+                    "Library numbering does not line up with the source listing: story=%s position=%s",
+                    story_id,
+                    local_latest,
+                )
+                return False
+
+        return True
+
+    @staticmethod
+    def _chapter_title_key(title: str | None) -> str:
+        return re.sub(r"[\W_]+", " ", title or "").strip().casefold()
+
+    def _chapters_after_last_known_title(
+        self,
+        listing: list[dict],
+        local_chapters: list[dict],
+        local_latest: int,
+    ) -> list[dict] | None:
+        """Everything in the source listing after the last chapter the library already has.
+
+        Chapters are matched by their full normalized title, so differences in
+        database numbering do not matter.  New chapters are numbered after the
+        library's latest chapter.  Returns None unless the match is convincing:
+        at least three known chapters, with the listing up to the last known one
+        being almost entirely known.
+        """
+        local_keys = {self._chapter_title_key(chapter.get(keys.KEY_TITLE)) for chapter in local_chapters}
+        local_keys.discard("")
+
+        known = [
+            index
+            for index, chapter in enumerate(listing)
+            if self._chapter_title_key(chapter.get(keys.KEY_TITLE)) in local_keys
+        ]
+        if len(known) < 3:
             return None
 
-        source_label = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
-        local_label = update_check.get(keys.KEY_LOCAL_LATEST_NUMBER)
-        if source_label is None or local_label is None or source_label - local_label != len(pending):
+        last_known = known[-1]
+        if len(known) < 0.8 * (last_known + 1):
             return None
 
+        return [
+            {**chapter, keys.KEY_NUMBER: local_latest + offset}
+            for offset, chapter in enumerate(listing[last_known + 1 :], start=1)
+        ]
+
+    def _chapter_batch_size(self) -> int:
         batch_setting = self.settings_service.get(setting_keys.DOWNLOADS_SETTINGS.CHAPTER_BATCH_SIZE)
         batch_size = int(getattr(batch_setting, "value", 100))
         if batch_size < 1:
             raise ValueError(f"FanFicFare chapter batch size must be positive, got {batch_size}")
-        epub_snapshot_stale = self.stories_repo.get_story_setting(story_id, _FFF_RANGE_EPUB_STALE_SETTING) == "1"
-        if len(pending) <= batch_size and not epub_snapshot_stale:
+        return batch_size
+
+    @staticmethod
+    def _ranges_from_numbers(numbers: list[int], batch_size: int) -> list[tuple[int, int]]:
+        """Group consecutive numbers into runs and split each run into batches."""
+        ranges: list[tuple[int, int]] = []
+        run_start = previous = numbers[0]
+        for number in numbers[1:] + [None]:
+            if number is not None and number == previous + 1:
+                previous = number
+                continue
+            ranges.extend(
+                (batch_start, min(batch_start + batch_size - 1, previous))
+                for batch_start in range(run_start, previous + 1, batch_size)
+            )
+            if number is not None:
+                run_start = previous = number
+        return ranges
+
+    def _plan_title_reconciled_ranges(
+        self,
+        story_id: int,
+        source_url: str,
+        update_check: dict,
+    ) -> tuple[list[tuple[int, int]], dict[int, int]] | None:
+        """Plan a range download when the source listing no longer lines up by number.
+
+        This covers authors who remove or reshuffle old chapters.  The source
+        listing is matched against the chapters already in the database by
+        title and chapter label, and only source positions that are newer than
+        the library are requested.  Returns (ranges, source position -> database
+        number), with empty ranges when nothing is new, or None when the
+        listing cannot be aligned safely (the caller then downloads in full).
+        """
+        supports_ranges = getattr(self.orchestrator, "supports_chapter_ranges", None)
+        if not callable(supports_ranges) or supports_ranges(source_url) is not True:
             return None
 
-        return [
-            (start, min(start + batch_size - 1, online_latest))
-            for start in range(local_latest + 1, online_latest + 1, batch_size)
-        ]
+        listing = update_check.get(keys.KEY_SOURCE_CHAPTERS) or []
+        local_chapters = self.pipeline.chapters_repo.get_by_story(story_id)
+        if not listing or not local_chapters:
+            return None
+
+        local_latest = max((chapter.get(keys.KEY_CHAPTER_NUMBER) or 0 for chapter in local_chapters), default=0)
+        reconciled = self._reconcile_newer_source_chapters(
+            [dict(chapter) for chapter in listing],
+            local_chapters,
+            local_latest,
+        )
+        if reconciled is None:
+            reconciled = self._chapters_after_last_known_title(listing, local_chapters, local_latest)
+        if reconciled is None:
+            logger.info(
+                "Could not tell which source chapters the library already has: story=%s source=%s local=%s",
+                story_id,
+                len(listing),
+                len(local_chapters),
+            )
+            return None
+
+        number_map = {chapter[keys.KEY_SOURCE_POSITION]: chapter[keys.KEY_NUMBER] for chapter in reconciled}
+        if not number_map:
+            return [], {}
+
+        ranges = self._ranges_from_numbers(sorted(number_map), self._chapter_batch_size())
+        logger.info(
+            "Downloading only chapters missing from the library after title reconciliation: story=%s ranges=%s",
+            story_id,
+            ranges,
+        )
+        return ranges, number_map
 
     def _download_chapter_batches(
         self,
@@ -330,9 +475,9 @@ class StoryDownloadService:
         initial_parsed: dict,
         update_check: dict,
         progress_callback=None,
+        number_map: dict[int, int] | None = None,
     ) -> tuple[list[int], dict]:
         new_chapters = []
-        next_number = max(self.pipeline.chapters_repo.get_chapter_numbers(story_id), default=0) + 1
         last_parsed = initial_parsed
         expected_latest_number = update_check.get(keys.KEY_SOURCE_LATEST_NUMBER)
 
@@ -391,9 +536,13 @@ class StoryDownloadService:
                             )
                         )
 
-                for chapter in chapters:
-                    chapter[keys.KEY_NUMBER] = next_number
-                    next_number += 1
+                # A range download numbers its chapters from 1; map them back to
+                # their position in the source listing.
+                # With a number map (title-reconciled updates) the database number
+                # comes from the map instead of the source position.
+                for offset, chapter in enumerate(chapters):
+                    position = start + offset
+                    chapter[keys.KEY_NUMBER] = number_map[position] if number_map else position
 
                 parsed[keys.KEY_SOURCE_URL] = source_url
                 parsed[keys.KEY_SOURCE_FILE_PATH] = None
@@ -423,6 +572,28 @@ class StoryDownloadService:
     def update_story(self, story: dict) -> dict:
         with self._download_job():
             return self._update_story(story)
+
+    def _up_to_date_result(self, story_id: int, source_url: str, title: str | None, update_check: dict) -> dict:
+        integrity = self.pipeline.integrity_check(story_id)
+        if not integrity[keys.KEY_OK]:
+            self._handle_integrity_failure(story_id, source_url, integrity, download_id=None)
+
+        logger.info(
+            "Story has no pending chapters: story=%s online=%s local=%s",
+            story_id,
+            update_check.get(keys.KEY_ONLINE_CHAPTERS),
+            update_check.get(keys.KEY_LOCAL_CHAPTERS),
+        )
+        self._emit(
+            "update_finished",
+            {keys.KEY_STORY_ID: story_id, keys.KEY_TITLE: title, keys.KEY_NEW_CHAPTERS: 0},
+        )
+        return {
+            keys.KEY_STORY_ID: story_id,
+            keys.KEY_NEW_CHAPTERS: 0,
+            keys.KEY_CHAPTER_NUMBERS: [],
+            keys.KEY_UP_TO_DATE: True,
+        }
 
     def _update_story(self, story: dict) -> dict:
         story_id = story.get(keys.KEY_ID)
@@ -461,26 +632,7 @@ class StoryDownloadService:
             self.refresh_cover(story)
             requires_full_update = bool(update_check.get(keys.KEY_REQUIRES_FULL_UPDATE))
             if update_check.get(keys.KEY_UP_TO_DATE):
-                integrity = self.pipeline.integrity_check(story_id)
-                if not integrity[keys.KEY_OK]:
-                    self._handle_integrity_failure(story_id, source_url, integrity, download_id=None)
-
-                logger.info(
-                    "Story has no pending chapters: story=%s online=%s local=%s",
-                    story_id,
-                    update_check[keys.KEY_ONLINE_CHAPTERS],
-                    update_check[keys.KEY_LOCAL_CHAPTERS],
-                )
-                self._emit(
-                    "update_finished",
-                    {keys.KEY_STORY_ID: story_id, keys.KEY_TITLE: title, keys.KEY_NEW_CHAPTERS: 0},
-                )
-                return {
-                    keys.KEY_STORY_ID: story_id,
-                    keys.KEY_NEW_CHAPTERS: 0,
-                    keys.KEY_CHAPTER_NUMBERS: [],
-                    keys.KEY_UP_TO_DATE: True,
-                }
+                return self._up_to_date_result(story_id, source_url, title, update_check)
 
         settings = self._load_patreon_settings(story_id)
 
@@ -496,22 +648,20 @@ class StoryDownloadService:
                 },
             )
 
-        existing_epub = self.pipeline.get_local_epub_path(story_id)
-        if existing_epub and "conflicted" in existing_epub.name.casefold():
-            logger.warning(
-                "Ignoring conflicted EPUB copy and downloading a fresh EPUB: story=%s path=%s",
-                story_id,
-                existing_epub,
-            )
-            existing_epub = None
-
         if requires_full_update:
             logger.info(
                 "The source listing requires additional chapter verification: story=%s",
                 story_id,
             )
 
+        number_map = None
         batch_ranges = self._chapter_update_batch_ranges(story_id, source_url, update_check)
+        if not batch_ranges and update_check:
+            plan = self._plan_title_reconciled_ranges(story_id, source_url, update_check)
+            if plan is not None:
+                batch_ranges, number_map = plan
+                if not batch_ranges:
+                    return self._up_to_date_result(story_id, source_url, title, update_check)
         if batch_ranges:
             parsed = {
                 keys.KEY_TITLE: update_check.get(keys.KEY_TITLE) or title,
@@ -529,6 +679,7 @@ class StoryDownloadService:
                 parsed,
                 update_check,
                 progress_callback=progress,
+                number_map=number_map,
             )
             check = self.pipeline.integrity_check(story_id)
             if not check[keys.KEY_OK]:
@@ -538,7 +689,6 @@ class StoryDownloadService:
                 source_url,
                 progress_callback=progress,
                 story_match=settings.get(keys.KEY_CHAPTER_REGEX),
-                existing_epub=existing_epub,
             )
             staged_epub = raw.get(keys.KEY_FILE_PATH)
             try:
@@ -881,7 +1031,36 @@ class StoryDownloadService:
             keys.KEY_SOURCE_LATEST_NUMBER: source_latest_number,
             keys.KEY_LOCAL_LATEST_TITLE: local_latest_title,
             keys.KEY_LOCAL_LATEST_NUMBER: local_latest_number,
+            keys.KEY_SOURCE_CHAPTERS: self._source_chapter_listing(raw),
         }
+
+    def _source_chapter_listing(self, raw: dict) -> list[dict]:
+        """The source's chapter titles in listing order, numbered by position."""
+        titles: list[str | None] = []
+        raw_metadata = raw.get(keys.KEY_RAW)
+        if not isinstance(raw_metadata, dict):
+            raw_metadata = {}
+
+        for chapters in (
+            raw.get(keys.KEY_CHAPTERS),
+            raw_metadata.get(keys.KEY_ZCHAPTERS),
+            raw_metadata.get(keys.KEY_CHAPTERS),
+        ):
+            if not isinstance(chapters, list) or not chapters:
+                continue
+            for item in chapters:
+                metadata = item[1] if isinstance(item, (list, tuple)) and len(item) > 1 else item
+                if isinstance(metadata, dict):
+                    value = metadata.get(keys.KEY_TITLE) or metadata.get(keys.KEY_NAME)
+                else:
+                    value = metadata if isinstance(metadata, str) else None
+                titles.append(str(value) if value else None)
+            break
+
+        return [
+            {keys.KEY_NUMBER: position, keys.KEY_SOURCE_POSITION: position, keys.KEY_TITLE: title}
+            for position, title in enumerate(titles, start=1)
+        ]
 
     def _latest_source_chapter(self, raw: dict) -> dict:
         raw_metadata = raw.get(keys.KEY_RAW)
@@ -914,7 +1093,7 @@ class StoryDownloadService:
         if not title:
             return None
 
-        match = re.search(r"\b(?:chapter|ch\.?)\s*#?\s*(\d+)\b", title, re.IGNORECASE)
+        match = re.search(r"\b(?:chapter|ch\.?)\s*[:#]?\s*#?\s*(\d+)\b", title, re.IGNORECASE)
         if match:
             return int(match.group(1))
 

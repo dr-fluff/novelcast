@@ -20,8 +20,10 @@ class FakePipeline:
         self.append_calls = []
         self.chapters_repo = MagicMock()
         self.local_epub_path = None
+        self.epub_lookups = 0
 
     def get_local_epub_path(self, story_id):
+        self.epub_lookups += 1
         return self.local_epub_path
 
     def persist(self, story_id, parsed):
@@ -268,10 +270,8 @@ class TestStoryDownloadService(unittest.TestCase):
         self.assertEqual(self.pipeline.persist_calls, [])
         self.assertEqual(len(self.pipeline.append_calls), 1)
         self.service.telegram.notify_story_updated.assert_not_called()
-        self.assertEqual(
-            self.orchestrator.download.call_args.kwargs["existing_epub"],
-            str(self.pipeline.local_epub_path),
-        )
+        self.assertNotIn("existing_epub", self.orchestrator.download.call_args.kwargs)
+        self.assertEqual(self.pipeline.epub_lookups, 0)
         self.notifier.assert_any_call(
             "update_download_progress",
             {
@@ -323,7 +323,7 @@ class TestStoryDownloadService(unittest.TestCase):
         self.assertEqual(metadata["description"], "Story description")
         self.assertEqual(metadata["genres"], ["Fantasy"])
 
-    def test_update_story_uses_existing_epub_when_online_check_is_shorter_than_local_library(self):
+    def test_update_story_ignores_local_epub_when_online_check_is_shorter_than_local_library(self):
         story = {"id": 103, "source_url": "https://example.com/story", "title": "Story"}
         self.orchestrator.check_updates.return_value = {"zchapters": [1, 2]}
         self.pipeline.chapters_repo.get_chapter_numbers.return_value = [1, 2, 3]
@@ -344,10 +344,8 @@ class TestStoryDownloadService(unittest.TestCase):
         self.assertNotIn("up_to_date", result)
         self.assertEqual(result["new_chapters"], 0)
         self.orchestrator.download.assert_called_once()
-        self.assertEqual(
-            self.orchestrator.download.call_args.kwargs["existing_epub"],
-            str(self.pipeline.local_epub_path),
-        )
+        self.assertNotIn("existing_epub", self.orchestrator.download.call_args.kwargs)
+        self.assertEqual(self.pipeline.epub_lookups, 0)
 
     def test_update_story_saves_large_sequential_updates_in_configured_batches(self):
         source_url = "https://www.royalroad.com/fiction/123"
@@ -438,6 +436,269 @@ class TestStoryDownloadService(unittest.TestCase):
         )
 
         self.assertEqual(ranges, [(101, 103)])
+
+    def _range_update_check(self, pending, online_chapters, **extra):
+        return {
+            "story_id": 120,
+            "chapter_numbers": pending,
+            "online_chapters": online_chapters,
+            **extra,
+        }
+
+    def test_small_update_downloads_only_the_missing_chapters_without_the_epub(self):
+        source_url = "https://www.royalroad.com/fiction/123"
+        story = {"id": 120, "source_url": source_url, "title": "Story", "telegram_notifications": False}
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 11))
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"chapter_number": number, "title": f"Chapter {number}"} for number in range(1, 11)
+        ]
+        self.pipeline.local_epub_path = Path("/library/story/story.epub")
+        self.orchestrator.supports_chapter_ranges.return_value = True
+        self.orchestrator.check_updates.return_value = {
+            "title": "Story",
+            "author": "Writer",
+            "url": source_url,
+            "raw": {"numChapters": 12, "zchapters": [[12, {"title": "Chapter 12"}]]},
+        }
+        self.settings_service.get.return_value = MagicMock(value=100)
+        self.stories_repo.get_by_id.return_value = {"id": 120, "title": "Story", "author": "Writer"}
+        self.orchestrator.download_chapter_range.return_value = {"url": source_url, "file_path": None}
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [
+                {"number": 1, "title": "Chapter 11"},
+                {"number": 2, "title": "Chapter 12"},
+            ],
+        }
+
+        result = self.service.update_story(story)
+
+        self.assertEqual(result["chapter_numbers"], [11, 12])
+        self.assertEqual(
+            [call.args[1:] for call in self.orchestrator.download_chapter_range.call_args_list],
+            [(11, 12)],
+        )
+        self.orchestrator.download.assert_not_called()
+        self.assertEqual(self.pipeline.epub_lookups, 0)
+        self.assertIsNone(self.pipeline.append_calls[0][1]["source_file_path"])
+
+    def test_range_planning_ignores_epub_staleness_and_label_arithmetic(self):
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = set(range(1, 101))
+        self.orchestrator.supports_chapter_ranges.return_value = True
+        self.settings_service.get.return_value = MagicMock(value=100)
+
+        ranges = self.service._chapter_update_batch_ranges(
+            120,
+            "https://www.royalroad.com/fiction/123",
+            self._range_update_check(
+                [101, 102, 103],
+                103,
+                # Title numbers that do not line up with the listing no longer block a range download.
+                source_latest_number=110,
+                local_latest_number=100,
+            ),
+        )
+
+        self.assertEqual(ranges, [(101, 103)])
+        self.stories_repo.get_story_setting.assert_not_called()
+
+    def test_range_planning_does_not_trust_library_numbers_with_gaps(self):
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = set(range(1, 101)) - {51}
+        self.orchestrator.supports_chapter_ranges.return_value = True
+        self.settings_service.get.return_value = MagicMock(value=100)
+
+        ranges = self.service._chapter_update_batch_ranges(
+            120,
+            "https://www.royalroad.com/fiction/123",
+            self._range_update_check([51, 101, 102], 102),
+        )
+
+        self.assertIsNone(ranges)
+
+    def test_range_planning_rejects_numbers_that_do_not_match_source_titles(self):
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = set(range(1, 11))
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"chapter_number": number, "title": f"Chapter {number}"} for number in range(1, 11)
+        ]
+        self.orchestrator.supports_chapter_ranges.return_value = True
+        self.settings_service.get.return_value = MagicMock(value=100)
+        listing = [{"number": n, "source_position": n, "title": f"Chapter {n + 5}"} for n in range(1, 13)]
+
+        ranges = self.service._chapter_update_batch_ranges(
+            120,
+            "https://www.royalroad.com/fiction/123",
+            self._range_update_check([11, 12], 12, source_chapters=listing),
+        )
+
+        self.assertIsNone(ranges)
+
+    def test_range_planning_splits_long_runs_by_batch_size(self):
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = set(range(1, 11))
+        self.orchestrator.supports_chapter_ranges.return_value = True
+        self.settings_service.get.return_value = MagicMock(value=4)
+
+        ranges = self.service._chapter_update_batch_ranges(
+            120,
+            "https://www.royalroad.com/fiction/123",
+            self._range_update_check(list(range(11, 21)), 20),
+        )
+
+        self.assertEqual(ranges, [(11, 14), (15, 18), (19, 20)])
+
+    def test_range_planning_falls_back_to_full_download_without_range_support_or_pending(self):
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = set(range(1, 11))
+        self.settings_service.get.return_value = MagicMock(value=100)
+        check = self._range_update_check([11], 11)
+
+        self.orchestrator.supports_chapter_ranges.return_value = False
+        self.assertIsNone(self.service._chapter_update_batch_ranges(120, "https://example.com/s", check))
+
+        self.orchestrator.supports_chapter_ranges.return_value = True
+        self.assertIsNone(
+            self.service._chapter_update_batch_ranges(120, "https://example.com/s", self._range_update_check([], 10))
+        )
+        self.assertIsNone(self.service._chapter_update_batch_ranges(120, "https://example.com/s", {}))
+
+    def test_range_batches_are_numbered_by_source_position(self):
+        source_url = "https://www.royalroad.com/fiction/123"
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = set(range(1, 101)) - {51}
+        self.orchestrator.download_chapter_range.side_effect = [
+            {"url": source_url, "file_path": None, "range": (51, 51)},
+            {"url": source_url, "file_path": None, "range": (101, 102)},
+        ]
+        self.parser.parse.side_effect = lambda raw: {
+            "title": "Story",
+            "chapters": [
+                {"number": index, "title": f"Chapter {raw['range'][0] + index - 1}"}
+                for index in range(1, raw["range"][1] - raw["range"][0] + 2)
+            ],
+        }
+
+        new_chapters, _ = self.service._download_chapter_batches(
+            120,
+            source_url,
+            [(51, 51), (101, 102)],
+            {},
+            {"title": "Story"},
+            {"source_latest_number": 102},
+        )
+
+        self.assertEqual(new_chapters, [51, 101, 102])
+
+    def _removed_chapters_setup(self, source_titles):
+        source_url = "https://www.royalroad.com/fiction/123"
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = set(range(1, 11))
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"chapter_number": number, "title": f"Chapter {number}"} for number in range(1, 11)
+        ]
+        self.orchestrator.supports_chapter_ranges.return_value = True
+        self.orchestrator.check_updates.return_value = {
+            "title": "Story",
+            "author": "Writer",
+            "url": source_url,
+            "chapters": [
+                {"number": position, "title": title} for position, title in enumerate(source_titles, start=1)
+            ],
+        }
+        self.settings_service.get.return_value = MagicMock(value=100)
+        self.stories_repo.get_by_id.return_value = {"id": 130, "title": "Story", "author": "Writer"}
+        return {"id": 130, "source_url": source_url, "title": "Story", "telegram_notifications": False}
+
+    def test_removed_old_chapters_only_download_chapters_missing_from_the_library(self):
+        # The author deleted chapters 1-5, so the source listing is shorter than the library.
+        story = self._removed_chapters_setup([f"Chapter {number}" for number in range(6, 13)])
+        self.orchestrator.download_chapter_range.return_value = {"url": story["source_url"], "file_path": None}
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [
+                {"number": 1, "title": "Chapter 11"},
+                {"number": 2, "title": "Chapter 12"},
+            ],
+        }
+
+        result = self.service.update_story(story)
+
+        self.assertEqual(result["chapter_numbers"], [11, 12])
+        self.assertEqual(
+            [call.args[1:] for call in self.orchestrator.download_chapter_range.call_args_list],
+            [(6, 7)],
+        )
+        self.orchestrator.download.assert_not_called()
+        self.assertEqual(self.pipeline.epub_lookups, 0)
+
+    def test_library_numbers_that_differ_from_source_positions_do_not_redownload_known_chapters(self):
+        story = self._removed_chapters_setup([f"Chapter {number}" for number in range(6, 15)])
+        # Chapters 6-10 are stored under label-style numbers 213-217, not their source positions.
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = {1, 2, 3, 4, 5, 213, 214, 215, 216, 217}
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"chapter_number": number, "title": f"Chapter {chapter}"}
+            for number, chapter in [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]
+            + [(213, 6), (214, 7), (215, 8), (216, 9), (217, 10)]
+        ]
+        self.orchestrator.download_chapter_range.return_value = {"url": story["source_url"], "file_path": None}
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": n, "title": f"Chapter {n + 10}"} for n in range(1, 5)],
+        }
+
+        result = self.service.update_story(story)
+
+        self.assertEqual(
+            [call.args[1:] for call in self.orchestrator.download_chapter_range.call_args_list],
+            [(6, 9)],
+        )
+        self.assertEqual(result["chapter_numbers"], [218, 219, 220, 221])
+        self.orchestrator.download.assert_not_called()
+
+    def test_chapters_after_the_last_known_title_are_fetched_when_reconciliation_is_ambiguous(self):
+        story = self._removed_chapters_setup([f"Saga Chapter {number}" for number in range(3, 10)])
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = {1, 2, 3, 50, 51, 52}
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"chapter_number": number, "title": f"Saga Chapter {chapter}"}
+            for number, chapter in [(1, 1), (2, 2), (3, 3), (50, 4), (51, 5), (52, 6)]
+        ]
+        self.orchestrator.download_chapter_range.return_value = {"url": story["source_url"], "file_path": None}
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": n, "title": f"Saga Chapter {n + 6}"} for n in range(1, 4)],
+        }
+
+        result = self.service.update_story(story)
+
+        self.assertEqual(
+            [call.args[1:] for call in self.orchestrator.download_chapter_range.call_args_list],
+            [(5, 7)],
+        )
+        self.assertEqual(result["chapter_numbers"], [53, 54, 55])
+        self.orchestrator.download.assert_not_called()
+
+    def test_everything_in_the_source_listing_is_already_known_means_no_download(self):
+        story = self._removed_chapters_setup([f"Chapter {number}" for number in range(3, 11)])
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 300}
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"chapter_number": n, "title": f"Chapter {n}"} for n in range(1, 11)
+        ]
+
+        result = self.service.update_story(story)
+
+        self.assertEqual(result["new_chapters"], 0)
+        self.orchestrator.download_chapter_range.assert_not_called()
+        self.orchestrator.download.assert_not_called()
+
+    def test_unalignable_source_listing_still_falls_back_to_a_full_download(self):
+        story = self._removed_chapters_setup(["Intro", "Side story", "Chapter 12"])
+        self.orchestrator.download.return_value = {"url": story["source_url"], "file_path": None}
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": 1, "title": "Intro"}, {"number": 2, "title": "Side story"}],
+        }
+
+        with self.assertRaises(RuntimeError):
+            self.service.update_story(story)
+
+        self.orchestrator.download_chapter_range.assert_not_called()
+        self.orchestrator.download.assert_called_once()
+        self.assertNotIn("existing_epub", self.orchestrator.download.call_args.kwargs)
 
     def test_completed_batches_remain_saved_when_a_later_range_fails(self):
         source_url = "https://www.royalroad.com/fiction/123"
@@ -850,7 +1111,7 @@ class TestStoryDownloadService(unittest.TestCase):
         self.assertEqual(result["pending_chapters"], 28)
         self.assertFalse(result["requires_full_update"])
 
-    def test_update_story_does_not_update_from_a_conflicted_epub_copy(self):
+    def test_update_story_never_looks_at_the_local_epub(self):
         story = {"id": 106, "source_url": "https://example.com/story", "title": "Story"}
         self.orchestrator.check_updates.return_value = {"zchapters": [1, 2, 3]}
         self.pipeline.chapters_repo.get_chapter_numbers.return_value = [1, 2]
@@ -868,7 +1129,8 @@ class TestStoryDownloadService(unittest.TestCase):
 
         self.service.update_story(story)
 
-        self.assertIsNone(self.orchestrator.download.call_args.kwargs["existing_epub"])
+        self.assertNotIn("existing_epub", self.orchestrator.download.call_args.kwargs)
+        self.assertEqual(self.pipeline.epub_lookups, 0)
 
     def test_check_story_updates_requires_full_update_when_online_listing_is_shorter(self):
         story = {"id": 104, "source_url": "https://example.com/story"}
