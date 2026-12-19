@@ -700,6 +700,58 @@ class TestStoryDownloadService(unittest.TestCase):
         self.orchestrator.download.assert_called_once()
         self.assertNotIn("existing_epub", self.orchestrator.download.call_args.kwargs)
 
+    def test_ranged_epub_extra_title_page_item_is_dropped_by_matching_source_titles(self):
+        source_url = "https://www.royalroad.com/fiction/118891"
+        listing = [
+            {"number": n, "source_position": n, "title": f"{n + 155} - Title {n}"} for n in range(1, 78)
+        ]
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = set(range(1, 229))
+        self.orchestrator.download_chapter_range.return_value = {"url": source_url, "file_path": None}
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": 1, "title": "Story (Ch 74-77)"}]
+            + [
+                {"number": index + 2, "title": f"{position + 155} - Title {position}"}
+                for index, position in enumerate(range(74, 78))
+            ],
+        }
+
+        new_chapters, _ = self.service._download_chapter_batches(
+            120,
+            source_url,
+            [(74, 77)],
+            {},
+            {"title": "Story"},
+            {"source_chapters": listing},
+            number_map={74: 229, 75: 230, 76: 231, 77: 232},
+        )
+
+        self.assertEqual(new_chapters, [229, 230, 231, 232])
+        appended = self.pipeline.append_calls[0][1]["chapters"]
+        self.assertEqual([chapter["number"] for chapter in appended], [229, 230, 231, 232])
+        self.assertEqual(appended[0]["title"], "229 - Title 74")
+
+    def test_ranged_epub_with_unexpected_titles_is_still_rejected(self):
+        source_url = "https://www.royalroad.com/fiction/118891"
+        listing = [{"number": n, "source_position": n, "title": f"Chapter {n}"} for n in range(1, 11)]
+        self.orchestrator.download_chapter_range.return_value = {"url": source_url, "file_path": None}
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": n, "title": f"Something else {n}"} for n in range(1, 6)],
+        }
+
+        with self.assertRaisesRegex(RuntimeError, "could not be safely aligned"):
+            self.service._download_chapter_batches(
+                120,
+                source_url,
+                [(7, 10)],
+                {},
+                {"title": "Story"},
+                {"source_chapters": listing},
+            )
+
+        self.assertEqual(self.pipeline.append_calls, [])
+
     def test_completed_batches_remain_saved_when_a_later_range_fails(self):
         source_url = "https://www.royalroad.com/fiction/123"
         self.pipeline.chapters_repo.get_chapter_numbers.return_value = list(range(1, 101))

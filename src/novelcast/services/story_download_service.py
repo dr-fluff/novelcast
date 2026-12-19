@@ -389,6 +389,51 @@ class StoryDownloadService:
             for offset, chapter in enumerate(listing[last_known + 1 :], start=1)
         ]
 
+    def _align_range_chapters(
+        self,
+        chapters: list[dict],
+        listing: list[dict],
+        start: int,
+        end: int,
+    ) -> list[dict] | None:
+        """Drop extra items from a ranged EPUB by matching it to the source titles.
+
+        A ranged FanFicFare EPUB can carry items besides the requested chapters,
+        such as a title page whose title ("Story (Ch 74-77)") happens to match a
+        chapter pattern.  The source listing says which titles the range should
+        contain, so extras are dropped only when every expected title is found,
+        in order.  Returns None when the EPUB cannot be aligned that way.
+        """
+        if len(listing) < end:
+            return None
+
+        expected = [
+            self._chapter_title_key(listing[position - 1].get(keys.KEY_TITLE)) for position in range(start, end + 1)
+        ]
+        if not all(expected):
+            return None
+
+        matched: list[dict] = []
+        dropped: list[str | None] = []
+        for chapter in chapters:
+            next_expected = expected[len(matched)] if len(matched) < len(expected) else None
+            if next_expected and self._chapter_title_key(chapter.get(keys.KEY_TITLE)) == next_expected:
+                matched.append(chapter)
+            else:
+                dropped.append(chapter.get(keys.KEY_TITLE))
+
+        if len(matched) != len(expected):
+            return None
+
+        logger.warning(
+            "Dropped %d extra item(s) from the ranged EPUB for chapters %s-%s: %s",
+            len(dropped),
+            start,
+            end,
+            dropped,
+        )
+        return matched
+
     def _chapter_batch_size(self) -> int:
         batch_setting = self.settings_service.get(setting_keys.DOWNLOADS_SETTINGS.CHAPTER_BATCH_SIZE)
         batch_size = int(getattr(batch_setting, "value", 100))
@@ -516,7 +561,16 @@ class StoryDownloadService:
                 parsed = self._parse_raw(raw, settings=settings)
                 chapters = parsed.get(keys.KEY_CHAPTERS, [])
                 if len(chapters) != end - start + 1:
-                    raise RuntimeError(errors.chapter_batch_count_mismatch(start, end, len(chapters)))
+                    aligned = self._align_range_chapters(
+                        chapters,
+                        update_check.get(keys.KEY_SOURCE_CHAPTERS) or [],
+                        start,
+                        end,
+                    )
+                    if aligned is None:
+                        raise RuntimeError(errors.chapter_batch_count_mismatch(start, end, len(chapters)))
+                    chapters = aligned
+                    parsed[keys.KEY_CHAPTERS] = chapters
 
                 if end == batch_ranges[-1][1]:
                     downloaded_latest_title = max(
