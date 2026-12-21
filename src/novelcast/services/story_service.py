@@ -7,9 +7,13 @@ from urllib.parse import quote
 
 from novelcast.db.models import Story
 from novelcast.db.repositories import AuthorRepository
+from novelcast.db.repositories.stories_repository import PATREON_CHAPTER_REGEX_SETTING
 from novelcast.utils.url import get_site_from_url
 
 logger = logging.getLogger(__name__)
+
+
+_UNSET = object()
 
 
 class StoryService:
@@ -153,7 +157,11 @@ class StoryService:
         auto_update: bool | None = None,
         telegram_notifications: bool | None = None,
         hide_author_notes: bool | None = None,
+        chapter_regex=_UNSET,
     ) -> dict | None:
+        if chapter_regex is not _UNSET:
+            chapter_regex = self._validated_chapter_regex(story_id, chapter_regex)
+
         updated = self.repo.update_full_metadata(
             story_id=story_id,
             title=title,
@@ -197,7 +205,31 @@ class StoryService:
                 category="story",
                 type="bool",
             )
+        if updated and chapter_regex is not _UNSET:
+            if chapter_regex:
+                self.repo.set_story_setting(story_id, PATREON_CHAPTER_REGEX_SETTING, chapter_regex)
+            else:
+                self.repo.delete_story_setting(story_id, PATREON_CHAPTER_REGEX_SETTING)
+            updated = self.repo.get_by_id(story_id)
         return updated
+
+    def _validated_chapter_regex(self, story_id: int, chapter_regex: str | None) -> str | None:
+        """The Patreon chapter title filter to save, or None to clear it.
+
+        Raises ValueError for a filter that is not a valid regex or for a
+        story that does not come from Patreon.
+        """
+        story = self.repo.get_by_id(story_id) or {}
+        if not story.get("is_patreon"):
+            raise ValueError("The chapter title filter only applies to Patreon stories")
+
+        chapter_regex = (chapter_regex or "").strip()
+        if chapter_regex:
+            try:
+                re.compile(chapter_regex)
+            except re.error as e:
+                raise ValueError(f"Invalid chapter title filter: {e}") from e
+        return chapter_regex or None
 
     # ── author reads ───────────────────────────────────────────────────────
 

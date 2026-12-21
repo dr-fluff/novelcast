@@ -141,6 +141,22 @@
                 <label for="metaSourceUrl-metaPanel">Source URL</label>
                 <input type="url" id="metaSourceUrl-metaPanel" placeholder="https://…" class="form-input" />
             </div>
+
+            {# Patreon only: shown by unified-panel.js when the story comes from Patreon #}
+            <div class="form-group" id="metaChapterRegexGroup-metaPanel" hidden>
+                <label for="metaChapterRegex-metaPanel">Chapter title filter (optional)</label>
+                <input
+                    type="text"
+                    id="metaChapterRegex-metaPanel"
+                    placeholder="e.g. ^Chapter \d+"
+                    class="form-input"
+                />
+                <p class="form-hint">
+                    Regex against Patreon post titles, as saved when the story was added. Blank means all posts.
+                    Changing it never alters chapters you have already downloaded; it only decides which new posts
+                    are added on the next update.
+                </p>
+            </div>
         </div>
 
         {# ── Cover tab ────────────────────────────────────────────────── #}

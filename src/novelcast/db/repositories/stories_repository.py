@@ -1,7 +1,9 @@
+# novelcast/db/repositories/stories_repository.py
 import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
@@ -18,6 +20,8 @@ from novelcast.db.models import (
 )
 from novelcast.db.repositories.base import BaseRepository
 from novelcast.utils.files import human_readable_size
+
+PATREON_CHAPTER_REGEX_SETTING = "patreon.chapter_regex"
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
@@ -309,6 +313,13 @@ class StoriesRepository(BaseRepository):
                 )
                 db.add(s)
 
+    def delete_story_setting(self, story_id: int, name: str) -> None:
+        with self.session() as db:
+            for setting in db.scalars(
+                select(StorySetting).where(StorySetting.story_id == story_id, StorySetting.name == name)
+            ).all():
+                db.delete(setting)
+
     def get_story_setting(self, story_id: int, name: str) -> str | None:
         with self.session_no_commit() as db:
             s = db.scalars(
@@ -389,6 +400,8 @@ def _to_dict(story: Story | None) -> dict | None:
         "auto_update": _story_setting_bool(story, "auto_update", default=False),
         "telegram_notifications": _story_setting_bool(story, "telegram_notifications", default=True),
         "hide_author_notes": _story_setting_bool(story, "hide_author_notes", default=True),
+        "is_patreon": _is_patreon_source(story.source_url),
+        "chapter_regex": _story_setting_value(story, PATREON_CHAPTER_REGEX_SETTING),
         "local_path": story.local_path,
         "cover_path": story.cover_path,
         "total_chapters": story.total_chapters,
@@ -432,6 +445,18 @@ def _to_dict(story: Story | None) -> dict | None:
         pass
 
     return result
+
+
+def _is_patreon_source(source_url: str | None) -> bool:
+    hostname = (urlparse(source_url or "").hostname or "").lower()
+    return hostname == "patreon.com" or hostname.endswith(".patreon.com")
+
+
+def _story_setting_value(story: Story, name: str) -> str | None:
+    for setting in getattr(story, "settings", []) or []:
+        if setting.name == name:
+            return setting.value or None
+    return None
 
 
 def _story_setting_bool(story: Story, name: str, default: bool = False) -> bool:

@@ -1,3 +1,4 @@
+# novelcast/services/story_download_keys.py
 """Dictionary keys shared by story download service payloads and metadata."""
 
 KEY_AUTHOR = "author"
@@ -67,3 +68,5 @@ KEY_LANGCODE = "langcode"
 KEY_ZCHAPTERS = "zchapters"
 KEY_SOURCE_CHAPTERS = "source_chapters"
 KEY_SOURCE_POSITION = "source_position"
+KEY_FORMAT = "format"
+FORMAT_PATREON = "patreon"

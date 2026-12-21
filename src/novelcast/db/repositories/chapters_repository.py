@@ -1,5 +1,6 @@
 # novelcast/db/repositories/chapters_repository.py
 
+import re
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -9,6 +10,10 @@ from sqlalchemy.orm import selectinload
 from novelcast.db.models.chapter import Chapter, ChapterFile
 from novelcast.db.repositories.base import BaseRepository
 from novelcast.utils.chapter_order import unique_chapters
+
+
+_CHAPTER_ANCHOR_RE = re.compile(r"#chapter-\d+$")
+_RENUMBER_TEMP_OFFSET = 1_000_000
 
 
 class ChaptersRepository(BaseRepository):
@@ -246,6 +251,38 @@ class ChaptersRepository(BaseRepository):
 
             _set_canonical_html(db, chapter, file_path)
             return chapter.id
+
+    def renumber(self, story_id: int, new_numbers: dict[int, int]) -> None:
+        """Move chapters to new numbers, keyed by chapter id.
+
+        Chapter ids, files and reading progress are untouched.  A generated
+        "#chapter-N" url follows its chapter's number.  The caller must make
+        sure the resulting numbers are unique within the story.
+        """
+        if not new_numbers:
+            return
+
+        with self.session() as db:
+            rows = db.scalars(
+                select(Chapter).where(Chapter.story_id == story_id, Chapter.id.in_(list(new_numbers)))
+            ).all()
+            original_urls = {row.id: row.url for row in rows}
+
+            # Two phases, so neither the url uniqueness nor a number
+            # collision can trip over a half-finished move.
+            for row in rows:
+                row.chapter_number += _RENUMBER_TEMP_OFFSET
+                if row.url and _CHAPTER_ANCHOR_RE.search(row.url):
+                    row.url = f"{row.url}~renumber-{row.id}"
+            db.flush()
+
+            for row in rows:
+                new_number = new_numbers[row.id]
+                row.chapter_number = new_number
+                url = original_urls[row.id]
+                if url and _CHAPTER_ANCHOR_RE.search(url):
+                    row.url = _CHAPTER_ANCHOR_RE.sub(f"#chapter-{new_number}", url)
+            db.flush()
 
     def upsert_bulk(self, chapters: list[dict]) -> None:
         """Bulk upsert chapters (Chapter only). ChapterFile handled separately."""

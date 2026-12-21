@@ -55,6 +55,7 @@ class StoryMetadataUpdate(BaseModel):
     auto_update: bool | None = None
     telegram_notifications: bool | None = None
     hide_author_notes: bool | None = None
+    chapter_regex: str | None = None
 
 
 class AuthorUpdate(BaseModel):
@@ -98,6 +99,8 @@ def update_story_metadata(
                 status_code=409,
                 detail={"conflict": conflict, "duplicate_id": body.author_id},
             )
+    # Only a request that includes chapter_regex changes it; an empty value clears the filter.
+    extra = {"chapter_regex": body.chapter_regex} if "chapter_regex" in body.model_fields_set else {}
     try:
         updated = stories.update_story_metadata(
             story_id=story_id,
@@ -114,8 +117,11 @@ def update_story_metadata(
             auto_update=body.auto_update,
             telegram_notifications=body.telegram_notifications,
             hide_author_notes=body.hide_author_notes,
+            **extra,
         )
         request.app.state.ctx.emit("story_updated", {"story_id": story_id})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
     return {"status": "ok", "story": updated}

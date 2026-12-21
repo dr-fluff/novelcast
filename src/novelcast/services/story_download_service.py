@@ -434,6 +434,103 @@ class StoryDownloadService:
         )
         return matched
 
+    def _align_patreon_numbering(self, story_id: int, raw: dict, parsed: dict) -> None:
+        """Make a Patreon download line up with the chapters already stored.
+
+        Chapters are matched by number when they are saved, so a download whose
+        numbering differs from the library (the parser's ordering changed, the
+        chapter title filter was edited, a post was removed) would overwrite the
+        wrong chapters.  Chapters are matched by title instead, and a stored
+        chapter's title and files are never changed here.
+
+        - When every stored chapter is in the download and its title is unique,
+          only the numbers move, so the library follows the title-number order
+          (ids, files and reading progress stay).
+        - Otherwise (a narrower filter, a removed post, duplicate titles) the
+          stored chapters keep their numbers exactly as they are, the download
+          is renumbered to match them, and only posts that are not stored yet
+          are added, after the latest chapter.
+        """
+        if raw.get(keys.KEY_FORMAT) != keys.FORMAT_PATREON:
+            return
+
+        parsed_chapters = parsed.get(keys.KEY_CHAPTERS) or []
+        local_chapters = self.pipeline.chapters_repo.get_by_story(story_id)
+        if not parsed_chapters or not local_chapters:
+            return
+
+        moves = self._patreon_renumbering_moves(local_chapters, parsed_chapters)
+        if moves is None:
+            self._number_download_after_stored_chapters(story_id, local_chapters, parsed_chapters)
+            return
+
+        if moves:
+            self.pipeline.chapters_repo.renumber(story_id, moves)
+            logger.info("Renumbered %d Patreon chapters to match their post titles: story=%s", len(moves), story_id)
+
+    def _patreon_renumbering_moves(
+        self,
+        local_chapters: list[dict],
+        parsed_chapters: list[dict],
+    ) -> dict[int, int] | None:
+        """Chapter id -> new number, or None when renumbering the library is not safe."""
+        parsed_numbers: dict[str, list[int]] = {}
+        for chapter in parsed_chapters:
+            title_key = self._chapter_title_key(chapter.get(keys.KEY_TITLE))
+            parsed_numbers.setdefault(title_key, []).append(chapter[keys.KEY_NUMBER])
+
+        local_title_counts: dict[str, int] = {}
+        for chapter in local_chapters:
+            title_key = self._chapter_title_key(chapter.get(keys.KEY_TITLE))
+            local_title_counts[title_key] = local_title_counts.get(title_key, 0) + 1
+
+        moves: dict[int, int] = {}
+        for chapter in local_chapters:
+            title_key = self._chapter_title_key(chapter.get(keys.KEY_TITLE))
+            targets = parsed_numbers.get(title_key, [])
+            if not title_key or not targets:
+                return None  # a stored chapter is not in the download: leave the library alone
+            if local_title_counts[title_key] != 1 or len(targets) != 1:
+                return None
+            if targets[0] != chapter[keys.KEY_CHAPTER_NUMBER]:
+                moves[chapter[keys.KEY_ID]] = targets[0]
+
+        final_numbers = [
+            moves.get(chapter[keys.KEY_ID], chapter[keys.KEY_CHAPTER_NUMBER]) for chapter in local_chapters
+        ]
+        if len(set(final_numbers)) != len(final_numbers):
+            return None
+        return moves
+
+    def _number_download_after_stored_chapters(
+        self,
+        story_id: int,
+        local_chapters: list[dict],
+        parsed_chapters: list[dict],
+    ) -> None:
+        """Give each downloaded post its stored number, and new posts numbers after the latest chapter."""
+        stored_numbers: dict[str, list[int]] = {}
+        for chapter in sorted(local_chapters, key=lambda item: item[keys.KEY_CHAPTER_NUMBER]):
+            title_key = self._chapter_title_key(chapter.get(keys.KEY_TITLE))
+            stored_numbers.setdefault(title_key, []).append(chapter[keys.KEY_CHAPTER_NUMBER])
+
+        next_number = max(chapter[keys.KEY_CHAPTER_NUMBER] for chapter in local_chapters) + 1
+        added = 0
+        for chapter in parsed_chapters:
+            title_key = self._chapter_title_key(chapter.get(keys.KEY_TITLE))
+            if stored_numbers.get(title_key):
+                chapter[keys.KEY_NUMBER] = stored_numbers[title_key].pop(0)
+            else:
+                chapter[keys.KEY_NUMBER] = next_number
+                next_number += 1
+                added += 1
+
+        logger.info(
+            "Stored Patreon chapters left unchanged; %d new post(s) numbered after the latest chapter: story=%s",
+            added,
+            story_id,
+        )
+
     def _chapter_batch_size(self) -> int:
         batch_setting = self.settings_service.get(setting_keys.DOWNLOADS_SETTINGS.CHAPTER_BATCH_SIZE)
         batch_size = int(getattr(batch_setting, "value", 100))
@@ -747,6 +844,7 @@ class StoryDownloadService:
             staged_epub = raw.get(keys.KEY_FILE_PATH)
             try:
                 parsed = self._parse_raw(raw, settings=settings)
+                self._align_patreon_numbering(story_id, raw, parsed)
                 if requires_full_update:
                     local_numbers = self.pipeline.chapters_repo.get_chapter_numbers(story_id)
                     parsed_numbers = [chapter[keys.KEY_NUMBER] for chapter in parsed.get(keys.KEY_CHAPTERS, [])]
@@ -992,6 +1090,7 @@ class StoryDownloadService:
                 settings = self._load_patreon_settings(story_id)
                 raw = self._download_raw(source_url, story_match=settings.get(keys.KEY_CHAPTER_REGEX))
                 parsed = self._parse_raw(raw, settings=settings)
+                self._align_patreon_numbering(story_id, raw, parsed)
                 self._update_story_metadata(story_id, raw, parsed)
                 self.pipeline.persist(story_id, parsed)
                 logger.info("integrity_check: redownload complete for story %s", story_id)

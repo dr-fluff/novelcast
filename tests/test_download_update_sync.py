@@ -1,3 +1,4 @@
+# novelcast/tests/test_download_update_sync.py
 import os
 import sys
 from pathlib import Path
@@ -751,6 +752,89 @@ class TestStoryDownloadService(unittest.TestCase):
             )
 
         self.assertEqual(self.pipeline.append_calls, [])
+
+    def _patreon_update_setup(self, local_titles, parsed_titles):
+        source_url = "https://www.patreon.com/mashtonxx"
+        story = {"id": 140, "source_url": source_url, "title": "Story", "telegram_notifications": False}
+        self.pipeline.chapters_repo.get_by_story.return_value = [
+            {"id": 900 + number, "chapter_number": number, "title": title}
+            for number, title in enumerate(local_titles, start=1)
+        ]
+        self.pipeline.chapters_repo.get_chapter_numbers.return_value = set(range(1, len(local_titles) + 1))
+        self.orchestrator.check_updates.side_effect = RuntimeError("no metadata-only check for Patreon")
+        self.orchestrator.download.return_value = {"format": "patreon", "url": source_url, "title": "Story"}
+        self.parser.parse.return_value = {
+            "title": "Story",
+            "chapters": [{"number": n, "title": title} for n, title in enumerate(parsed_titles, start=1)],
+        }
+        self.stories_repo.get_by_id.return_value = {"id": 140, "local_path": None}
+        self.stories_repo.update_full_metadata.return_value = {"id": 140}
+        return story
+
+    def test_patreon_update_renumbers_stored_chapters_before_appending(self):
+        old_order = ["Chapter 1", "Chapter 2", "#2 Chapter 43", "Chapter 3"]
+        new_order = ["Chapter 1", "Chapter 2", "Chapter 3", "#2 Chapter 43", "Chapter 44"]
+        story = self._patreon_update_setup(old_order, new_order)
+        appended_before_renumber = []
+        self.pipeline.chapters_repo.renumber.side_effect = lambda *args: appended_before_renumber.append(
+            len(self.pipeline.append_calls)
+        )
+
+        self.service.update_story(story)
+
+        self.pipeline.chapters_repo.renumber.assert_called_once_with(140, {903: 4, 904: 3})
+        self.assertEqual(appended_before_renumber, [0])
+        self.assertEqual(len(self.pipeline.append_calls), 1)
+
+    def test_patreon_update_does_not_renumber_when_numbers_already_match(self):
+        titles = ["Chapter 1", "Chapter 2", "Chapter 3"]
+        story = self._patreon_update_setup(titles, titles + ["Chapter 4"])
+
+        self.service.update_story(story)
+
+        self.pipeline.chapters_repo.renumber.assert_not_called()
+
+    def test_patreon_update_leaves_stored_chapters_alone_when_titles_are_ambiguous(self):
+        story = self._patreon_update_setup(
+            ["Interlude", "Interlude", "Chapter 3"],
+            ["Chapter 3", "Interlude", "Interlude"],
+        )
+
+        self.service.update_story(story)
+
+        # Renumbering "Chapter 3" to 1 would collide with the duplicate "Interlude" titles, so the
+        # download is numbered to match what is stored instead.
+        self.pipeline.chapters_repo.renumber.assert_not_called()
+        appended = self.pipeline.append_calls[0][1]["chapters"]
+        self.assertEqual([(c["title"], c["number"]) for c in appended], [
+            ("Chapter 3", 3),
+            ("Interlude", 1),
+            ("Interlude", 2),
+        ])
+
+    def test_narrowing_the_filter_never_touches_stored_chapters_and_only_adds_new_posts(self):
+        # "Audio Draft 2" is stored but no longer matches the filter, so it is missing from the download.
+        story = self._patreon_update_setup(
+            ["Chapter 1", "Chapter 2", "Audio Draft 2", "Chapter 3"],
+            ["Chapter 1", "Chapter 2", "Chapter 3", "Chapter 4"],
+        )
+
+        self.service.update_story(story)
+
+        self.pipeline.chapters_repo.renumber.assert_not_called()
+        appended = self.pipeline.append_calls[0][1]["chapters"]
+        self.assertEqual(
+            [(c["title"], c["number"]) for c in appended],
+            [("Chapter 1", 1), ("Chapter 2", 2), ("Chapter 3", 4), ("Chapter 4", 5)],
+        )
+
+    def test_non_patreon_downloads_are_never_renumbered(self):
+        story = self._patreon_update_setup(["Chapter 2", "Chapter 1"], ["Chapter 1", "Chapter 2"])
+        self.orchestrator.download.return_value = {"format": "fanficfare", "url": story["source_url"]}
+
+        self.service.update_story(story)
+
+        self.pipeline.chapters_repo.renumber.assert_not_called()
 
     def test_completed_batches_remain_saved_when_a_later_range_fails(self):
         source_url = "https://www.royalroad.com/fiction/123"

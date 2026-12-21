@@ -1,4 +1,4 @@
-"""Reusable user-facing errors for story download and update operations."""
+# novelcast/services/story_download_errors.py
 
 _PRESERVED_CHAPTERS_SUFFIX = "Existing chapters were preserved; try again later."
 

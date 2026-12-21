@@ -572,6 +572,10 @@ const UnifiedPanel = (() => {
                     setVal('metaLanguage', panelId, st.language || '');
                     setVal('metaSourceUrl', panelId, st.source_url || '');
 
+                    const chapterRegexGroup = $(`metaChapterRegexGroup-${panelId}`);
+                    if (chapterRegexGroup) chapterRegexGroup.hidden = !st.is_patreon;
+                    setVal('metaChapterRegex', panelId, st.chapter_regex || '');
+
                     const hideAuthorNotesEl = $(`metaHideAuthorNotes-${panelId}`);
                     if (hideAuthorNotesEl) hideAuthorNotesEl.checked = Boolean(st.hide_author_notes);
 
@@ -638,6 +642,12 @@ const UnifiedPanel = (() => {
                     telegram_notifications: $(`metaTelegramNotifications-${panelId}`)?.checked || false,
                     hide_author_notes: $(`metaHideAuthorNotes-${panelId}`)?.checked || false,
                 };
+
+                // Only sent for Patreon stories; an empty value clears the filter.
+                const chapterRegexGroup = $(`metaChapterRegexGroup-${panelId}`);
+                if (chapterRegexGroup && !chapterRegexGroup.hidden) {
+                    payload.chapter_regex = getVal('metaChapterRegex', panelId);
+                }
 
                 const result = await fetchJSON(`/api/stories/${this.storyId}/metadata`, {
                     method: 'PATCH',

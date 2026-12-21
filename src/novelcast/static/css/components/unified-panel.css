@@ -236,6 +236,10 @@
     gap: 0.3rem;
 }
 
+.form-group[hidden] {
+    display: none;
+}
+
 .form-group label {
     font-size: 0.82rem;
     font-weight: 600;

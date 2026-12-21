@@ -299,7 +299,10 @@ class PatreonParser(BaseParser):
         return cleaned or stem
 
     def _extract_chapter_number_from_title(self, title: str) -> int:
-        match = re.search(r"\b(\d+)\b", title)
+        # The number after the word "chapter" is the chapter number.  Titles such
+        # as "MBOT #2 Chapter 43 - Sand, Fire, and Fish" also carry a book or
+        # series number, which must not be mistaken for it.
+        match = re.search(r"\bchapter\s*#?\s*(\d+)\b", title, re.IGNORECASE) or re.search(r"\b(\d+)\b", title)
         return int(match.group(1)) if match else 1
 
     def _normalize_chapters(self, chapters: list[dict]) -> list[dict]:
